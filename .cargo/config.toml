@@ -1,0 +1,10 @@
+[alias]
+b = "build"
+br = "build --release"
+c = "clippy"
+ca = "clippy --all-features"
+t = "test"
+ta = "test --all-features"
+
+[build]
+rustflags = ["--cfg", "tokio_unstable"]

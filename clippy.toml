@@ -1,0 +1,2 @@
+# Clippy configuration
+# Using default settings with deny(warnings) in each crate via fail-on-warnings feature

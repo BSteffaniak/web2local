@@ -1,0 +1,40 @@
+[workspace]
+members = ["packages/*"]
+resolver = "2"
+
+[workspace.package]
+authors = ["Web2Local"]
+edition = "2024"
+license = "MPL-2.0"
+readme = "README.md"
+repository = "https://github.com/web2local/web2local"
+version = "0.1.0"
+
+[workspace.dependencies]
+# Workspace crates
+web2local_assert = { path = "packages/assert", default-features = false }
+web2local_env_utils = { path = "packages/env_utils", default-features = false }
+web2local_logging = { path = "packages/logging", default-features = false }
+
+# External dependencies - async
+tokio = { version = "1", default-features = false }
+
+# External dependencies - error handling
+thiserror = "2"
+
+# External dependencies - logging
+log = "0.4"
+pretty_env_logger = "0.5"
+
+# External dependencies - serialization
+serde = { version = "1", default-features = false }
+serde_json = { version = "1", default-features = false }
+
+[profile.release]
+lto = true
+opt-level = 3
+codegen-units = 1
+
+[profile.release-lto]
+inherits = "release"
+lto = "fat"

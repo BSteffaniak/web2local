@@ -1,0 +1,20 @@
+[package]
+name = "web2local_logging"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+version.workspace = true
+description = "Logging infrastructure for web2local"
+categories = ["development-tools"]
+keywords = ["logging", "log", "tracing"]
+
+[features]
+default = ["pretty_env_logger"]
+fail-on-warnings = []
+pretty_env_logger = ["dep:pretty_env_logger"]
+
+[dependencies]
+log = { workspace = true }
+pretty_env_logger = { workspace = true, optional = true }

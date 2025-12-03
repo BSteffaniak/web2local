@@ -1,0 +1,15 @@
+[package]
+name = "web2local_assert"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+version.workspace = true
+description = "Custom assertion macros for web2local"
+categories = ["development-tools"]
+keywords = ["assert", "error-handling", "macros"]
+
+[features]
+default = []
+fail-on-warnings = []
