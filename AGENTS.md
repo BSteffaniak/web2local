@@ -28,12 +28,29 @@
 - **Rustdoc Error docs**: Use asterisks (\*) for bullet points, document all error conditions
 - **Must use**: Add `#[must_use]` to constructors and getters that return types OTHER THAN Result or Option. **CRITICAL**: Do NOT add `#[must_use]` to functions returning Result or Option types - these types are already marked `#[must_use]` and adding the attribute to the function is redundant and will trigger clippy warnings.
 - **Error Handling**: Use `thiserror` for error types. Feature-gate error variants when they depend on optional features.
-- **Switchy**: Use the `switchy` crate for async runtime, HTTP, time, and other abstractions:
+- **Switchy**: Use the `switchy` crate for async runtime, HTTP, time, filesystem, and other abstractions:
+    - **CRITICAL**: Never use `tokio`, `async-std`, or `reqwest` directly - always use switchy abstractions
     - Always depend on the root `switchy` package, never individual sub-crates (`switchy_async`, `switchy_http`, etc.)
     - Enable features on `switchy` itself (e.g., `"async-tokio"`, `"http-reqwest"`)
-    - Access via `switchy::` namespace: `switchy::unsync::*` (async runtime), `switchy::http::*` (HTTP client), `switchy::time::*` (time utilities)
-    - Common features: `async-tokio`, `async-sync`, `async-macros`, `http-reqwest`, `http-json`, `http-models`, `time-std`
-    - Simulator features exist (`simulator`) for deterministic testing but not currently used
+    - Access via `switchy::` namespace:
+        - `switchy::unsync::*` - Async runtime (spawn, sleep, select!, join!)
+        - `switchy::http::*` - HTTP client
+        - `switchy::fs::sync::*` - Sync filesystem operations
+        - `switchy::fs::unsync::*` - Async filesystem operations
+        - `switchy::tcp::*` - TCP networking
+        - `switchy::time::*` - Time utilities
+    - **Entry points**: Use `#[switchy::unsync::main]` not `#[tokio::main]`
+    - **Tests**: Use `#[switchy::unsync::test]` not `#[tokio::test]`
+    - **Common features**:
+        - `async-tokio` - Tokio runtime (required for async)
+        - `async-macros` - `select!`, `join!`, `try_join!` macros
+        - `async-time` - Sleep, interval, timeout
+        - `async-rt-multi-thread` - Multi-threaded runtime (for CLI binaries)
+        - `fs-tokio` - Async filesystem operations
+        - `http-reqwest` - HTTP client via reqwest
+        - `http-json` - JSON request/response bodies
+        - `time-std` - Standard library time
+        - `simulator` - Deterministic testing mode (for tests)
 
 ### Package Organization
 
