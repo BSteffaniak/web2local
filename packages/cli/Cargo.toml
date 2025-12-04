@@ -20,6 +20,7 @@ colored = { workspace = true }
 indicatif = { workspace = true }
 switchy = { workspace = true, features = [
     "async-tokio",
+    "async-net",
     "async-rt-multi-thread",
     "async-macros",
     "async-time",

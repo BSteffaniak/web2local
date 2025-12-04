@@ -18,6 +18,9 @@ switchy = { workspace = true, features = [
     "async-macros",
     "http-reqwest",
     "http-json",
+    "http-gzip",
+    "http-brotli",
+    "http-deflate",
 ] }
 thiserror = { workspace = true }
 url = { workspace = true }
