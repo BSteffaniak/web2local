@@ -28,6 +28,12 @@
 - **Rustdoc Error docs**: Use asterisks (\*) for bullet points, document all error conditions
 - **Must use**: Add `#[must_use]` to constructors and getters that return types OTHER THAN Result or Option. **CRITICAL**: Do NOT add `#[must_use]` to functions returning Result or Option types - these types are already marked `#[must_use]` and adding the attribute to the function is redundant and will trigger clippy warnings.
 - **Error Handling**: Use `thiserror` for error types. Feature-gate error variants when they depend on optional features.
+- **Switchy**: Use the `switchy` crate for async runtime, HTTP, time, and other abstractions:
+    - Always depend on the root `switchy` package, never individual sub-crates (`switchy_async`, `switchy_http`, etc.)
+    - Enable features on `switchy` itself (e.g., `"async-tokio"`, `"http-reqwest"`)
+    - Access via `switchy::` namespace: `switchy::unsync::*` (async runtime), `switchy::http::*` (HTTP client), `switchy::time::*` (time utilities)
+    - Common features: `async-tokio`, `async-sync`, `async-macros`, `http-reqwest`, `http-json`, `http-models`, `time-std`
+    - Simulator features exist (`simulator`) for deterministic testing but not currently used
 
 ### Package Organization
 
