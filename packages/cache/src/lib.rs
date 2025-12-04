@@ -145,6 +145,7 @@ impl<T: Clone + Serialize + DeserializeOwned> Cache<T> {
                     return Ok(entry.value.clone());
                 }
             }
+            drop(memory);
         }
 
         // Try disk cache
@@ -160,8 +161,10 @@ impl<T: Clone + Serialize + DeserializeOwned> Cache<T> {
                 }
 
                 // Promote to memory cache
-                let mut memory = self.memory.lock().expect("cache lock poisoned");
-                memory.put(key.to_string(), entry.clone());
+                self.memory
+                    .lock()
+                    .expect("cache lock poisoned")
+                    .put(key.to_string(), entry.clone());
 
                 return Ok(entry.value);
             }

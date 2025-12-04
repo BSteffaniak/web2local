@@ -35,6 +35,10 @@ pub enum Error {
     /// IO error.
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
+
+    /// URL parsing error.
+    #[error("Invalid URL: {0}")]
+    Url(#[from] url::ParseError),
 }
 
 /// `Web2Local` - Extract source code from JavaScript source maps
@@ -99,7 +103,12 @@ async fn extract_command(
         url.bright_blue()
     );
 
-    // Create HTTP client with caching
+    // Parse URL to extract hostname for output directory
+    let parsed_url = url::Url::parse(url)?;
+    let hostname = parsed_url.host_str().unwrap_or("unknown");
+    let site_output = output.join(hostname);
+
+    // Create HTTP client with caching (cache is shared across all sites)
     let cache_dir = output.join(".cache");
     let client = HttpClient::with_cache(cache_dir);
     let scraper = Scraper::new(client);
@@ -134,9 +143,9 @@ async fn extract_command(
         bundles_with_maps.len()
     );
 
-    // Create reconstructor
+    // Create reconstructor with site-specific output directory
     let mut reconstructor = Reconstructor::new(ReconstructorConfig {
-        output_dir: output.to_path_buf(),
+        output_dir: site_output.clone(),
         skip_unchanged,
         generate_manifest: true,
         ..Default::default()
@@ -207,7 +216,7 @@ async fn extract_command(
     println!(
         "  {} Output directory: {}",
         "•".cyan(),
-        output.display().to_string().bright_blue()
+        site_output.display().to_string().bright_blue()
     );
 
     Ok(())

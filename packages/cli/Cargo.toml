@@ -32,6 +32,7 @@ switchy = { workspace = true, features = [
     "time-std",
 ] }
 thiserror = { workspace = true }
+url = { workspace = true }
 web2local_http = { workspace = true }
 web2local_logging = { workspace = true, features = ["pretty_env_logger"] }
 web2local_reconstructor = { workspace = true }

@@ -2154,6 +2154,7 @@ dependencies = [
  "indicatif",
  "switchy",
  "thiserror",
+ "url",
  "web2local_http",
  "web2local_logging",
  "web2local_reconstructor",
