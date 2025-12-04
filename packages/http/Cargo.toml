@@ -1,0 +1,30 @@
+[package]
+authors.workspace = true
+categories = ["web-programming::http-client"]
+description = "HTTP client with browser-like headers and caching for web2local"
+edition.workspace = true
+keywords = ["http", "client", "cache"]
+license.workspace = true
+name = "web2local_http"
+readme = "README.md"
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
+switchy = { workspace = true, features = [
+    "async-tokio",
+    "async-macros",
+    "http-reqwest",
+    "http-json",
+] }
+thiserror = { workspace = true }
+url = { workspace = true }
+web2local_cache = { workspace = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+fail-on-warnings = ["web2local_cache/fail-on-warnings"]

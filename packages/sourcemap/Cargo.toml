@@ -1,0 +1,23 @@
+[package]
+authors.workspace = true
+categories = ["development-tools"]
+description = "Source map parsing and extraction for web2local"
+edition.workspace = true
+keywords = ["sourcemap", "javascript", "extraction"]
+license.workspace = true
+name = "web2local_sourcemap"
+readme = "README.md"
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+base64 = { workspace = true, features = ["alloc"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+fail-on-warnings = []

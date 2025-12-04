@@ -1,0 +1,25 @@
+[package]
+authors.workspace = true
+categories = ["web-programming"]
+description = "HTML scraping and bundle URL extraction for web2local"
+edition.workspace = true
+keywords = ["scraper", "html", "javascript", "css"]
+license.workspace = true
+name = "web2local_scraper"
+readme = "README.md"
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+scraper = { workspace = true }
+switchy = { workspace = true, features = ["async-tokio"] }
+thiserror = { workspace = true }
+url = { workspace = true }
+web2local_http = { workspace = true }
+web2local_sourcemap = { workspace = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+fail-on-warnings = ["web2local_http/fail-on-warnings", "web2local_sourcemap/fail-on-warnings"]

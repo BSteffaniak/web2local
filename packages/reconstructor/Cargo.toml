@@ -1,0 +1,25 @@
+[package]
+authors.workspace = true
+categories = ["development-tools"]
+description = "File system reconstruction from extracted source maps for web2local"
+edition.workspace = true
+keywords = ["filesystem", "extraction", "reconstruction"]
+license.workspace = true
+name = "web2local_reconstructor"
+readme = "README.md"
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
+sha2 = { workspace = true }
+switchy = { workspace = true, features = ["async-tokio", "fs", "fs-sync", "fs-std", "time-std"] }
+thiserror = { workspace = true }
+web2local_sourcemap = { workspace = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+fail-on-warnings = ["web2local_sourcemap/fail-on-warnings"]

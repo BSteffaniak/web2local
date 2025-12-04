@@ -1,0 +1,25 @@
+[package]
+authors.workspace = true
+categories = ["caching"]
+description = "Memory and disk caching utilities for web2local"
+edition.workspace = true
+keywords = ["cache", "lru", "disk"]
+license.workspace = true
+name = "web2local_cache"
+readme = "README.md"
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+lru = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
+sha2 = { workspace = true }
+switchy = { workspace = true, features = ["async-tokio", "fs", "fs-sync", "fs-std", "time-std"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+fail-on-warnings = []
