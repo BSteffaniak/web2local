@@ -1,0 +1,28 @@
+[package]
+authors.workspace = true
+categories = ["development-tools", "web-programming"]
+description = "Browser automation for capturing JavaScript execution and network requests"
+edition.workspace = true
+keywords = ["browser", "chromium", "capture", "network", "automation"]
+license.workspace = true
+name = "web2local_capture"
+readme = "README.md"
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+chromiumoxide = { workspace = true, features = ["tokio-runtime"], optional = true }
+futures = { workspace = true, features = ["std", "async-await"] }
+log = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
+switchy = { workspace = true, features = ["async-tokio", "async-time", "async-macros"] }
+thiserror = { workspace = true }
+url = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+
+[features]
+default = []
+fail-on-warnings = []
+browser = ["chromiumoxide"]

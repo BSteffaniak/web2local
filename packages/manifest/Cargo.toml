@@ -1,0 +1,23 @@
+[package]
+authors.workspace = true
+categories = ["development-tools"]
+description = "Build manifest generation for extracted web2local projects"
+edition.workspace = true
+keywords = ["manifest", "build", "project", "extraction"]
+license.workspace = true
+name = "web2local_manifest"
+readme = "README.md"
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
+sha2 = { workspace = true, features = ["std"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+fail-on-warnings = []
