@@ -1,0 +1,20 @@
+[package]
+authors.workspace = true
+categories = ["development-tools"]
+description = "Stub file generation for missing modules in web2local"
+edition.workspace = true
+keywords = ["stub", "mock", "modules", "typescript"]
+license.workspace = true
+name = "web2local_stub"
+readme = "README.md"
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+fail-on-warnings = []

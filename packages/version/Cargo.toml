@@ -1,0 +1,24 @@
+[package]
+authors.workspace = true
+categories = ["development-tools"]
+description = "NPM package version detection for web2local"
+edition.workspace = true
+keywords = ["version", "npm", "detection", "sourcemap"]
+license.workspace = true
+name = "web2local_version"
+readme = "README.md"
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+regex = { workspace = true, features = ["std", "unicode-perl", "unicode-case"] }
+semver = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+fail-on-warnings = []

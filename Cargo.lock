@@ -2512,6 +2512,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "web2local_css"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "thiserror",
+]
+
+[[package]]
 name = "web2local_dependency"
 version = "0.1.0"
 dependencies = [
@@ -2575,6 +2583,24 @@ name = "web2local_sourcemap"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "web2local_stub"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "web2local_version"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "semver",
  "serde",
  "serde_json",
  "thiserror",

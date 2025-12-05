@@ -1,0 +1,21 @@
+[package]
+authors.workspace = true
+categories = ["development-tools", "web-programming"]
+description = "CSS processing and extraction for web2local"
+edition.workspace = true
+keywords = ["css", "scss", "extraction", "minification"]
+license.workspace = true
+name = "web2local_css"
+readme = "README.md"
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+regex = { workspace = true, features = ["std", "unicode-perl"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+fail-on-warnings = []
