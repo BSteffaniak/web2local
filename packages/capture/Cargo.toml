@@ -37,3 +37,4 @@ web2local_sourcemap = { workspace = true, optional = true }
 default = []
 fail-on-warnings = []
 browser = ["base64", "chromiumoxide", "web2local_http", "web2local_scraper", "web2local_sourcemap"]
+browser-vendored = ["browser", "chromiumoxide/_fetcher-rustls-tokio"]

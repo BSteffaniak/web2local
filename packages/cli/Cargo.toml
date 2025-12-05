@@ -57,6 +57,7 @@ web2local_capture = { workspace = true, optional = true, features = ["browser"] 
 [features]
 default = []
 browser = ["web2local_capture"]
+browser-vendored = ["browser", "web2local_capture/browser-vendored"]
 fail-on-warnings = [
     "web2local_dependency/fail-on-warnings",
     "web2local_http/fail-on-warnings",
