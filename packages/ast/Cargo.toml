@@ -1,0 +1,25 @@
+[package]
+authors.workspace = true
+categories = ["development-tools", "parsing"]
+description = "JavaScript and TypeScript AST parsing using SWC for web2local"
+edition.workspace = true
+keywords = ["ast", "javascript", "typescript", "swc", "parser"]
+license.workspace = true
+name = "web2local_ast"
+readme = "README.md"
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+hstr = { workspace = true }
+swc_common = { workspace = true }
+swc_ecma_ast = { workspace = true }
+swc_ecma_parser = { workspace = true }
+swc_ecma_visit = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+fail-on-warnings = []

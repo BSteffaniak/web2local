@@ -1,0 +1,24 @@
+[package]
+authors.workspace = true
+categories = ["development-tools"]
+description = "Dependency analysis and package.json/tsconfig.json generation for web2local"
+edition.workspace = true
+keywords = ["dependencies", "npm", "package", "tsconfig"]
+license.workspace = true
+name = "web2local_dependency"
+readme = "README.md"
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
+thiserror = { workspace = true }
+web2local_ast = { workspace = true }
+web2local_sourcemap = { workspace = true }
+
+[dev-dependencies]
+
+[features]
+default = []
+fail-on-warnings = ["web2local_ast/fail-on-warnings", "web2local_sourcemap/fail-on-warnings"]

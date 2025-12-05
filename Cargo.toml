@@ -45,11 +45,12 @@ serde_json = { version = "1.0.140", default-features = false }
 # HTML parsing
 scraper = { version = "0.24.0", default-features = false }
 
-# JS/TS AST (SWC)
+# JS/TS AST (SWC) - note: typescript feature is required for TS parsing
 swc_common = { version = "18.0.1", default-features = false }
-swc_ecma_parser = { version = "29.0.0", default-features = false }
+swc_ecma_parser = { version = "29.0.0", default-features = false, features = ["typescript"] }
 swc_ecma_ast = { version = "19.0.0", default-features = false }
 swc_ecma_visit = { version = "19.0.0", default-features = false }
+hstr = { version = "3.0.3", default-features = false }
 
 # Browser automation
 chromiumoxide = { version = "0.8.0", default-features = false }
