@@ -20,9 +20,15 @@ use pipeline::{Pipeline, check_output_directory};
 
 #[switchy::unsync::main]
 async fn main() {
-    web2local_logging::init();
-
     let cli = Cli::parse();
+
+    // Extract verbose flag before processing commands
+    let verbose = match &cli.command {
+        Commands::Extract(args) => args.verbose,
+    };
+
+    // Initialize logging with verbose mode support
+    web2local_logging::init_verbose(verbose);
 
     let result = match cli.command {
         Commands::Extract(args) => {

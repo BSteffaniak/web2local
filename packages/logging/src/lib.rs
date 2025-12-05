@@ -44,6 +44,21 @@ pub fn init_with_default(default_level: LevelFilter) {
     }
 }
 
+/// Initializes logging with verbose mode support.
+///
+/// - If `verbose` is `true`, sets default level to `Debug`.
+/// - If `verbose` is `false`, sets default level to `Warn`.
+///
+/// The `RUST_LOG` environment variable still overrides if set.
+pub fn init_verbose(verbose: bool) {
+    let level = if verbose {
+        LevelFilter::Debug
+    } else {
+        LevelFilter::Warn
+    };
+    init_with_default(level);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -521,10 +521,18 @@ pub mod browser {
     ) -> Result<CaptureResult, Error> {
         let parsed_url = Url::parse(url)?;
 
+        log::debug!("Starting browser capture for URL: {url}");
+
         // Emit: BrowserLaunching
         let _ = progress_tx.send(CaptureProgress::BrowserLaunching);
 
         // Build browser config
+        log::debug!(
+            "Building browser config: headless={}, viewport={}x{}",
+            config.headless,
+            config.viewport_width,
+            config.viewport_height
+        );
         let mut browser_config = BrowserConfig::builder();
 
         // Note: chromiumoxide is headless by default, with_head() makes it visible
@@ -550,14 +558,17 @@ pub mod browser {
             .map_err(|e| Error::BrowserLaunch(e.to_string()))?;
 
         // Launch browser
+        log::debug!("Launching browser...");
         let (browser, mut handler) = Browser::launch(browser_config)
             .await
             .map_err(|e| Error::BrowserLaunch(e.to_string()))?;
+        log::debug!("Browser process started successfully");
 
         // Emit: BrowserLaunched
         let _ = progress_tx.send(CaptureProgress::BrowserLaunched);
 
         // Spawn handler task
+        log::debug!("Spawning browser handler task...");
         let handler_task = spawn(async move {
             while let Some(event) = handler.next().await {
                 if event.is_err() {
@@ -565,12 +576,15 @@ pub mod browser {
                 }
             }
         });
+        log::debug!("Handler task spawned");
 
         // Create new page
+        log::debug!("Creating new browser page...");
         let page = browser
             .new_page("about:blank")
             .await
             .map_err(|e| Error::Navigation(e.to_string()))?;
+        log::debug!("Browser page created successfully");
 
         // Set up request interception
         let requests: Arc<Mutex<Vec<CapturedRequest>>> =
@@ -587,12 +601,14 @@ pub mod browser {
         let progress_tx_clone = progress_tx.clone();
 
         // Subscribe to network events
+        log::debug!("Subscribing to EventRequestWillBeSent...");
         let requests_clone: Arc<Mutex<Vec<CapturedRequest>>> = Arc::clone(&requests);
         let last_progress_clone = Arc::clone(&last_progress_update);
         let mut request_stream = page
             .event_listener::<EventRequestWillBeSent>()
             .await
             .map_err(|e| Error::Network(e.to_string()))?;
+        log::debug!("EventRequestWillBeSent subscription successful");
 
         let request_task = spawn(async move {
             while let Some(event) = request_stream.next().await {
@@ -636,12 +652,14 @@ pub mod browser {
         });
 
         // Subscribe to response events
+        log::debug!("Subscribing to EventResponseReceived...");
         let requests_clone: Arc<Mutex<Vec<CapturedRequest>>> = Arc::clone(&requests);
         let js_css_request_ids_clone = Arc::clone(&js_css_request_ids);
         let mut response_stream = page
             .event_listener::<EventResponseReceived>()
             .await
             .map_err(|e| Error::Network(e.to_string()))?;
+        log::debug!("EventResponseReceived subscription successful");
 
         let response_task = spawn(async move {
             while let Some(event) = response_stream.next().await {
@@ -685,10 +703,12 @@ pub mod browser {
         }
 
         // Subscribe to load event BEFORE navigating (to avoid race condition)
+        log::debug!("Subscribing to EventLoadEventFired...");
         let mut load_stream = page
             .event_listener::<EventLoadEventFired>()
             .await
             .map_err(|e| Error::Navigation(e.to_string()))?;
+        log::debug!("EventLoadEventFired subscription successful");
 
         // Emit: Navigating
         let _ = progress_tx.send(CaptureProgress::Navigating {
@@ -696,9 +716,11 @@ pub mod browser {
         });
 
         // Navigate to URL (returns quickly, doesn't wait for full load)
+        log::debug!("Navigating to URL: {}", parsed_url.as_str());
         page.goto(parsed_url.as_str())
             .await
             .map_err(|e| Error::Navigation(e.to_string()))?;
+        log::debug!("Navigation initiated successfully");
 
         let timeout_secs = config.timeout.as_secs();
         let start = Instant::now();
@@ -744,6 +766,7 @@ pub mod browser {
         }
 
         // Get final URL and title
+        log::debug!("Getting final URL and page title...");
         let final_url = page
             .url()
             .await
@@ -754,6 +777,7 @@ pub mod browser {
             .get_title()
             .await
             .map_err(|e| Error::JavaScript(e.to_string()))?;
+        log::debug!("Final URL: {final_url}, Title: {title:?}");
 
         // Collect storage if configured
         let mut local_storage = BTreeMap::new();
@@ -797,10 +821,12 @@ pub mod browser {
         };
 
         // Abort event tasks
+        log::debug!("Aborting event listener tasks...");
         request_task.abort();
         response_task.abort();
 
         // Collect results - lock and clone the data
+        log::debug!("Collecting captured data...");
         let mut requests = requests.lock().await.clone();
         let console_messages = console_messages.lock().await.clone();
         let errors = errors.lock().await.clone();
@@ -808,6 +834,7 @@ pub mod browser {
 
         // Fetch response bodies for JS/CSS resources
         let total_bodies = js_css_ids.len();
+        log::debug!("Fetching response bodies for {total_bodies} JS/CSS resources...");
         for (i, (request_id, req_idx)) in js_css_ids.iter().enumerate() {
             let _ = progress_tx.send(CaptureProgress::FetchingBodies {
                 completed: i,
@@ -855,6 +882,7 @@ pub mod browser {
         });
 
         // Now close the browser
+        log::debug!("Closing browser...");
         handler_task.abort();
 
         // Extract scripts and stylesheets
@@ -912,6 +940,7 @@ pub mod browser {
         let mut bundles: Vec<BundleInfo> = Vec::new();
         let mut source_map_urls: Vec<String> = Vec::new();
         let total_maps = bundle_data.len();
+        log::debug!("Processing {total_maps} bundles for source maps...");
 
         for (i, (bundle_url, kind, source_map_url)) in bundle_data.into_iter().enumerate() {
             let _ = progress_tx.send(CaptureProgress::FetchingSourceMaps {
@@ -969,6 +998,14 @@ pub mod browser {
 
         // Emit: Done
         let _ = progress_tx.send(CaptureProgress::Done);
+
+        log::debug!(
+            "Capture complete: {} requests, {} scripts, {} stylesheets, {} bundles",
+            requests.len(),
+            scripts.len(),
+            stylesheets.len(),
+            bundles.len()
+        );
 
         Ok(CaptureResult {
             final_url,
