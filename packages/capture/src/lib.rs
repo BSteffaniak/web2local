@@ -403,13 +403,17 @@ pub fn filter_api_calls(requests: &[CapturedRequest]) -> Vec<&CapturedRequest> {
 pub mod browser {
     use super::*;
     use chromiumoxide::browser::{Browser, BrowserConfig};
-    use chromiumoxide::cdp::browser_protocol::network::{EventRequestWillBeSent, EventResponseReceived};
+    use chromiumoxide::cdp::browser_protocol::network::{
+        EventRequestWillBeSent, EventResponseReceived,
+    };
     use chromiumoxide::cdp::browser_protocol::page::EventLoadEventFired;
     use chromiumoxide::handler::viewport::Viewport;
-    use chromiumoxide::Page;
     use futures::StreamExt;
+    use std::str::FromStr;
     use std::sync::Arc;
-    use switchy::unsync::Mutex;
+    use switchy::unsync::task::spawn;
+    use switchy::unsync::time::{sleep, timeout};
+    use futures::lock::Mutex;
 
     /// Captures a page using a headless browser.
     ///
@@ -422,7 +426,8 @@ pub mod browser {
         // Build browser config
         let mut browser_config = BrowserConfig::builder();
         
-        if config.headless {
+        // Note: chromiumoxide is headless by default, with_head() makes it visible
+        if !config.headless {
             browser_config = browser_config.with_head();
         }
         
@@ -435,9 +440,9 @@ pub mod browser {
             has_touch: false,
         });
         
-        if let Some(ref ua) = config.user_agent {
-            browser_config = browser_config.user_agent(ua);
-        }
+        // Note: chromiumoxide's BrowserConfigBuilder doesn't have user_agent method
+        // User agent would need to be set via CDP after browser launch
+        let _ = &config.user_agent; // Acknowledge the field exists but isn't used yet
         
         let browser_config = browser_config
             .build()
@@ -449,7 +454,7 @@ pub mod browser {
             .map_err(|e| Error::BrowserLaunch(e.to_string()))?;
         
         // Spawn handler task
-        let handler_task = switchy::unsync::spawn(async move {
+        let handler_task = spawn(async move {
             while let Some(event) = handler.next().await {
                 if event.is_err() {
                     break;
@@ -464,50 +469,56 @@ pub mod browser {
             .map_err(|e| Error::Navigation(e.to_string()))?;
         
         // Set up request interception
-        let requests = Arc::new(Mutex::new(Vec::<CapturedRequest>::new()));
-        let console_messages = Arc::new(Mutex::new(Vec::<ConsoleMessage>::new()));
-        let errors = Arc::new(Mutex::new(Vec::<String>::new()));
-        
+        let requests: Arc<Mutex<Vec<CapturedRequest>>> =
+            Arc::new(Mutex::new(Vec::<CapturedRequest>::new()));
+        let console_messages: Arc<Mutex<Vec<ConsoleMessage>>> =
+            Arc::new(Mutex::new(Vec::<ConsoleMessage>::new()));
+        let errors: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::<String>::new()));
+
         // Subscribe to network events
-        let requests_clone = Arc::clone(&requests);
+        let requests_clone: Arc<Mutex<Vec<CapturedRequest>>> = Arc::clone(&requests);
         let mut request_stream = page
             .event_listener::<EventRequestWillBeSent>()
             .await
             .map_err(|e| Error::Network(e.to_string()))?;
         
-        let request_task = switchy::unsync::spawn(async move {
+        let request_task = spawn(async move {
             while let Some(event) = request_stream.next().await {
                 let mut reqs = requests_clone.lock().await;
                 reqs.push(CapturedRequest {
                     url: event.request.url.clone(),
                     method: event.request.method.clone(),
                     resource_type: ResourceType::from_str(
-                        &event.r#type.as_ref().map_or("other".to_string(), |t| format!("{t:?}"))
-                    ),
+                        &event
+                            .r#type
+                            .as_ref()
+                            .map_or("other".to_string(), |t| format!("{t:?}")),
+                    )
+                    .unwrap_or(ResourceType::Other),
                     status: None,
                     content_type: None,
                     body_size: None,
                     from_service_worker: false,
-                    timestamp: event.timestamp.inner(),
+                    timestamp: *event.timestamp.inner(),
                 });
             }
         });
         
         // Subscribe to response events
-        let requests_clone = Arc::clone(&requests);
+        let requests_clone: Arc<Mutex<Vec<CapturedRequest>>> = Arc::clone(&requests);
         let mut response_stream = page
             .event_listener::<EventResponseReceived>()
             .await
             .map_err(|e| Error::Network(e.to_string()))?;
         
-        let response_task = switchy::unsync::spawn(async move {
+        let response_task = spawn(async move {
             while let Some(event) = response_stream.next().await {
                 let mut reqs = requests_clone.lock().await;
                 // Find and update the matching request
                 for req in reqs.iter_mut().rev() {
                     if req.url == event.response.url {
                         req.status = Some(event.response.status as u16);
-                        req.content_type = event.response.mime_type.clone();
+                        req.content_type = Some(event.response.mime_type.clone());
                         break;
                     }
                 }
@@ -532,11 +543,9 @@ pub mod browser {
             .await
             .map_err(|e| Error::Navigation(e.to_string()))?;
         
-        let timeout = switchy::unsync::timeout(config.timeout, async {
-            load_stream.next().await
-        });
+        let timeout_result = timeout(config.timeout, async { load_stream.next().await });
         
-        match timeout.await {
+        match timeout_result.await {
             Ok(Some(_)) => {}
             Ok(None) => return Err(Error::Timeout("Load event stream ended".to_string())),
             Err(_) => return Err(Error::Timeout(format!("Page load timeout after {:?}", config.timeout))),
@@ -544,7 +553,7 @@ pub mod browser {
         
         // Extra wait for dynamic content
         if !config.extra_wait.is_zero() {
-            switchy::unsync::sleep(config.extra_wait).await;
+            sleep(config.extra_wait).await;
         }
         
         // Get final URL and title
@@ -606,18 +615,10 @@ pub mod browser {
         response_task.abort();
         handler_task.abort();
         
-        // Collect results
-        let requests = Arc::try_unwrap(requests)
-            .unwrap_or_else(|arc| (*arc.blocking_lock()).clone())
-            .into_inner();
-        
-        let console_messages = Arc::try_unwrap(console_messages)
-            .unwrap_or_else(|arc| (*arc.blocking_lock()).clone())
-            .into_inner();
-        
-        let errors = Arc::try_unwrap(errors)
-            .unwrap_or_else(|arc| (*arc.blocking_lock()).clone())
-            .into_inner();
+        // Collect results - lock and clone the data
+        let requests = requests.lock().await.clone();
+        let console_messages = console_messages.lock().await.clone();
+        let errors = errors.lock().await.clone();
         
         // Extract scripts and stylesheets
         let scripts: Vec<String> = filter_scripts(&requests)

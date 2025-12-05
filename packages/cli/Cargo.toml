@@ -17,7 +17,12 @@ path = "src/main.rs"
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
 colored = { workspace = true }
+dialoguer = { workspace = true }
+dirs = { workspace = true }
 indicatif = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
 switchy = { workspace = true, features = [
     "async-tokio",
     "async-net",
@@ -33,20 +38,32 @@ switchy = { workspace = true, features = [
 ] }
 thiserror = { workspace = true }
 url = { workspace = true }
+web2local_dependency = { workspace = true }
 web2local_http = { workspace = true }
 web2local_logging = { workspace = true, features = ["pretty_env_logger"] }
+web2local_manifest = { workspace = true }
 web2local_reconstructor = { workspace = true }
 web2local_scraper = { workspace = true }
 web2local_sourcemap = { workspace = true }
+web2local_stub = { workspace = true }
+web2local_version = { workspace = true }
+
+# Browser automation is optional
+web2local_capture = { workspace = true, optional = true, features = ["browser"] }
 
 [dev-dependencies]
 
 [features]
 default = []
+browser = ["web2local_capture"]
 fail-on-warnings = [
+    "web2local_dependency/fail-on-warnings",
     "web2local_http/fail-on-warnings",
     "web2local_logging/fail-on-warnings",
+    "web2local_manifest/fail-on-warnings",
     "web2local_reconstructor/fail-on-warnings",
     "web2local_scraper/fail-on-warnings",
     "web2local_sourcemap/fail-on-warnings",
+    "web2local_stub/fail-on-warnings",
+    "web2local_version/fail-on-warnings",
 ]
