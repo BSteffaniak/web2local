@@ -400,6 +400,7 @@ pub fn check_output_directory(config: &ExtractConfig) -> Result<(), Error> {
                     config.output_dir.display()
                 ));
             }
+            std::fs::remove_dir_all(&config.output_dir)?;
             return Ok(());
         }
 
