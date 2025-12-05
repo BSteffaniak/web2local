@@ -27,55 +27,87 @@ jobs:
         name: Build cargo-upgrade (${{ matrix.os }})
         runs-on: ${{ matrix.os }}
         strategy:
-            fail-fast: false
+            fail-fast: true
             matrix:
                 os: [macos-latest, ubuntu-latest, windows-latest]
 
         steps:
-            - name: Restore cached cargo-upgrade
-              id: cache-upgrade-restore
-              uses: actions/cache/restore@v4
-              with:
-                  path: ~/.cargo/bin/cargo-upgrade${{ matrix.os == 'windows-latest' && '.exe' || '' }}
-                  key: cargo-upgrade-${{ matrix.os }}-${{ hashFiles('.github/workflows/auto-upgrade-dependencies.yml') }}
+            - uses: dtolnay/rust-toolchain@stable
 
-            - name: Install cargo-upgrade
-              if: steps.cache-upgrade-restore.outputs.cache-hit != 'true'
-              run: cargo install cargo-edit --locked
+            - uses: actions/checkout@v4
 
-            - name: Cache cargo-upgrade
-              if: steps.cache-upgrade-restore.outputs.cache-hit != 'true'
-              uses: actions/cache/save@v4
+            - name: Setup cargo-upgrade
+              uses: BSteffaniak/cache-artifact@master
               with:
-                  path: ~/.cargo/bin/cargo-upgrade${{ matrix.os == 'windows-latest' && '.exe' || '' }}
-                  key: cargo-upgrade-${{ matrix.os }}-${{ hashFiles('.github/workflows/auto-upgrade-dependencies.yml') }}
+                  repo: https://github.com/BSteffaniak/cargo-edit
+                  command: cargo install -f cargo-edit --git https://github.com/BSteffaniak/cargo-edit --branch add-skip-git-dependencies
+                  shell: bash
+                  output-path: ~/.cargo/bin/cargo-upgrade${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+                  artifact-name: cargo-upgrade-${{ matrix.os }}-binary
+                  cache-key-prefix: cargo-upgrade
+                  make-executable: true
+                  verify-command: --help
+
+            - uses: actions/upload-artifact@master
+              if: ${{ matrix.os == 'macos-latest' }}
+              with:
+                  name: cargo-upgrade-macos
+                  path: ~/.cargo/bin/cargo-upgrade
+
+            - uses: actions/upload-artifact@master
+              if: ${{ matrix.os == 'ubuntu-latest' }}
+              with:
+                  name: cargo-upgrade-ubuntu
+                  path: ~/.cargo/bin/cargo-upgrade
+
+            - uses: actions/upload-artifact@master
+              if: ${{ matrix.os == 'windows-latest' }}
+              with:
+                  name: cargo-upgrade.exe
+                  path: ~/.cargo/bin/cargo-upgrade.exe
 
     build-cargo-machete:
         name: Build cargo-machete (${{ matrix.os }})
         runs-on: ${{ matrix.os }}
         strategy:
-            fail-fast: false
+            fail-fast: true
             matrix:
                 os: [macos-latest, ubuntu-latest, windows-latest]
 
         steps:
-            - name: Restore cached cargo-machete
-              id: cache-machete-restore
-              uses: actions/cache/restore@v4
-              with:
-                  path: ~/.cargo/bin/cargo-machete${{ matrix.os == 'windows-latest' && '.exe' || '' }}
-                  key: cargo-machete-${{ matrix.os }}-${{ hashFiles('.github/workflows/auto-upgrade-dependencies.yml') }}
+            - uses: dtolnay/rust-toolchain@stable
 
-            - name: Install cargo-machete
-              if: steps.cache-machete-restore.outputs.cache-hit != 'true'
-              run: cargo install cargo-machete --locked
+            - uses: actions/checkout@v4
 
-            - name: Cache cargo-machete
-              if: steps.cache-machete-restore.outputs.cache-hit != 'true'
-              uses: actions/cache/save@v4
+            - name: Setup cargo-machete
+              uses: BSteffaniak/cache-artifact@master
               with:
-                  path: ~/.cargo/bin/cargo-machete${{ matrix.os == 'windows-latest' && '.exe' || '' }}
-                  key: cargo-machete-${{ matrix.os }}-${{ hashFiles('.github/workflows/auto-upgrade-dependencies.yml') }}
+                  repo: https://github.com/BSteffaniak/cargo-machete
+                  command: cargo install --git https://github.com/BSteffaniak/cargo-machete --branch ignored-dirs cargo-machete
+                  shell: bash
+                  output-path: ~/.cargo/bin/cargo-machete${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+                  artifact-name: cargo-machete-${{ matrix.os }}-binary
+                  cache-key-prefix: cargo-machete
+                  make-executable: true
+                  verify-command: --version
+
+            - uses: actions/upload-artifact@master
+              if: ${{ matrix.os == 'macos-latest' }}
+              with:
+                  name: cargo-machete-macos
+                  path: ~/.cargo/bin/cargo-machete
+
+            - uses: actions/upload-artifact@master
+              if: ${{ matrix.os == 'ubuntu-latest' }}
+              with:
+                  name: cargo-machete-ubuntu
+                  path: ~/.cargo/bin/cargo-machete
+
+            - uses: actions/upload-artifact@master
+              if: ${{ matrix.os == 'windows-latest' }}
+              with:
+                  name: cargo-machete.exe
+                  path: ~/.cargo/bin/cargo-machete.exe
 
     upgrade-dependencies:
         name: Upgrade Dependencies
@@ -93,12 +125,14 @@ jobs:
 
             - uses: dtolnay/rust-toolchain@stable
 
-            - name: Restore cached cargo-upgrade
-              uses: actions/cache/restore@v4
+            - uses: actions/download-artifact@master
               with:
-                  path: ~/.cargo/bin/cargo-upgrade
-                  key: cargo-upgrade-ubuntu-latest-${{ hashFiles('.github/workflows/auto-upgrade-dependencies.yml') }}
-                  fail-on-cache-miss: true
+                  name: cargo-upgrade-ubuntu
+                  path: ~/.cargo/bin
+
+            - name: Make cargo-upgrade executable
+              shell: bash
+              run: chmod +x ~/.cargo/bin/cargo-upgrade
 
             - name: Create branch
               id: branch
@@ -160,12 +194,15 @@ jobs:
                   skip-checkout: "true"
                   rust-components: "rustfmt, clippy"
 
-            - name: Restore cached cargo-machete
-              uses: actions/cache/restore@v4
+            - name: Download cargo-machete
+              uses: actions/download-artifact@master
               with:
-                  path: ~/.cargo/bin/cargo-machete${{ matrix.package.os == 'windows-latest' && '.exe' || '' }}
-                  key: cargo-machete-${{ matrix.package.os }}-${{ hashFiles('.github/workflows/auto-upgrade-dependencies.yml') }}
-                  fail-on-cache-miss: true
+                  name: ${{ matrix.package.os == 'windows-latest' && 'cargo-machete.exe' || matrix.package.os == 'macos-latest' && 'cargo-machete-macos' || 'cargo-machete-ubuntu' }}
+                  path: ~/.cargo/bin
+
+            - name: Make cargo-machete executable
+              shell: bash
+              run: chmod +x ~/.cargo/bin/cargo-machete${{ matrix.package.os == 'windows-latest' && '.exe' || '' }}
 
             - name: Validate package
               uses: MoosicBox/MoosicBox/.github/actions/clippier@master
