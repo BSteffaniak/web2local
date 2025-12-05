@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use web2local_stub::{generate_stub, StubConfig, StubType};
+use web2local_stub::{StubConfig, StubType, generate_stub};
 
 use crate::config::ExtractConfig;
 use crate::error::Error;

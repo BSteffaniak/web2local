@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use web2local_dependency::{analyze_dependencies as dep_analyze, DependencyAnalysis, VersionInfo};
+use web2local_dependency::{DependencyAnalysis, VersionInfo, analyze_dependencies as dep_analyze};
 use web2local_sourcemap::ExtractedFile;
 use web2local_version::VersionDetector;
 

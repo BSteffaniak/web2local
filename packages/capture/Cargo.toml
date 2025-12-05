@@ -16,7 +16,12 @@ futures = { workspace = true, features = ["std", "async-await"] }
 log = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["std"] }
-switchy = { workspace = true, features = ["async-tokio", "async-time", "async-macros"] }
+switchy = { workspace = true, features = [
+    "async-tokio",
+    "async-time",
+    "async-macros",
+    "async-sync",
+] }
 thiserror = { workspace = true }
 url = { workspace = true, features = ["serde"] }
 

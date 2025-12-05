@@ -1,9 +1,9 @@
 //! Config file generation stage.
 
 use web2local_dependency::{
-    generate_package_json, generate_tsconfig, to_json_string, ProjectType, TsConfigOptions,
+    ProjectType, TsConfigOptions, generate_package_json, generate_tsconfig, to_json_string,
 };
-use web2local_manifest::{generate_vite_config, ProjectMetadata};
+use web2local_manifest::{ProjectMetadata, generate_vite_config};
 
 use crate::config::ExtractConfig;
 use crate::error::Error;

@@ -28,6 +28,7 @@ switchy = { workspace = true, features = [
     "async-net",
     "async-rt-multi-thread",
     "async-macros",
+    "async-sync",
     "async-time",
     "fs",
     "fs-sync",

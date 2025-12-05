@@ -19,6 +19,45 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+/// Progress events emitted during browser capture.
+#[derive(Debug, Clone)]
+pub enum CaptureProgress {
+    /// Browser is launching.
+    BrowserLaunching,
+    /// Browser launched successfully.
+    BrowserLaunched,
+    /// Navigating to URL.
+    Navigating {
+        /// The URL being navigated to.
+        url: String,
+    },
+    /// Network requests being captured (throttled updates).
+    RequestsCaptured {
+        /// Total requests captured.
+        total: usize,
+        /// Number of script requests.
+        scripts: usize,
+        /// Number of stylesheet requests.
+        stylesheets: usize,
+    },
+    /// Waiting for page load event.
+    WaitingForLoad {
+        /// Seconds elapsed.
+        elapsed_secs: u64,
+        /// Total timeout in seconds.
+        timeout_secs: u64,
+    },
+    /// Page load event fired.
+    PageLoaded,
+    /// Waiting extra time for dynamic content.
+    ExtraWait {
+        /// Seconds remaining.
+        remaining_secs: u64,
+    },
+    /// Capture complete.
+    Done,
+}
+
 /// Capture errors.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -233,9 +272,9 @@ impl Default for CaptureConfig {
             viewport_width: 1920,
             viewport_height: 1080,
             user_agent: None,
-            timeout: Duration::from_secs(30),
+            timeout: Duration::from_secs(60),
             wait_for_network_idle: true,
-            extra_wait: Duration::from_millis(500),
+            extra_wait: Duration::from_secs(2),
             capture_console: true,
             capture_cookies: false,
             capture_storage: false,
@@ -400,6 +439,12 @@ pub fn filter_api_calls(requests: &[CapturedRequest]) -> Vec<&CapturedRequest> {
 
 /// Browser capture functionality (requires `browser` feature).
 #[cfg(feature = "browser")]
+#[allow(
+    clippy::wildcard_imports,
+    clippy::redundant_clone,
+    clippy::implicit_clone,
+    clippy::or_fun_call
+)]
 pub mod browser {
     use super::*;
     use chromiumoxide::browser::{Browser, BrowserConfig};
@@ -409,28 +454,38 @@ pub mod browser {
     use chromiumoxide::cdp::browser_protocol::page::EventLoadEventFired;
     use chromiumoxide::handler::viewport::Viewport;
     use futures::StreamExt;
+    use futures::lock::Mutex;
     use std::str::FromStr;
     use std::sync::Arc;
+    use std::time::Instant;
+    use switchy::unsync::sync::mpsc::Sender as MpscSender;
     use switchy::unsync::task::spawn;
     use switchy::unsync::time::{sleep, timeout};
-    use futures::lock::Mutex;
 
-    /// Captures a page using a headless browser.
+    /// Captures a page using a headless browser with progress reporting.
     ///
     /// # Errors
     ///
     /// Returns an error if browser launch or navigation fails.
-    pub async fn capture_page(url: &str, config: &CaptureConfig) -> Result<CaptureResult, Error> {
+    #[allow(clippy::too_many_lines)]
+    pub async fn capture_page(
+        url: &str,
+        config: &CaptureConfig,
+        progress_tx: MpscSender<CaptureProgress>,
+    ) -> Result<CaptureResult, Error> {
         let parsed_url = Url::parse(url)?;
-        
+
+        // Emit: BrowserLaunching
+        let _ = progress_tx.send(CaptureProgress::BrowserLaunching);
+
         // Build browser config
         let mut browser_config = BrowserConfig::builder();
-        
+
         // Note: chromiumoxide is headless by default, with_head() makes it visible
         if !config.headless {
             browser_config = browser_config.with_head();
         }
-        
+
         browser_config = browser_config.viewport(Viewport {
             width: config.viewport_width,
             height: config.viewport_height,
@@ -439,20 +494,23 @@ pub mod browser {
             is_landscape: true,
             has_touch: false,
         });
-        
+
         // Note: chromiumoxide's BrowserConfigBuilder doesn't have user_agent method
         // User agent would need to be set via CDP after browser launch
         let _ = &config.user_agent; // Acknowledge the field exists but isn't used yet
-        
+
         let browser_config = browser_config
             .build()
             .map_err(|e| Error::BrowserLaunch(e.to_string()))?;
-        
+
         // Launch browser
         let (browser, mut handler) = Browser::launch(browser_config)
             .await
             .map_err(|e| Error::BrowserLaunch(e.to_string()))?;
-        
+
+        // Emit: BrowserLaunched
+        let _ = progress_tx.send(CaptureProgress::BrowserLaunched);
+
         // Spawn handler task
         let handler_task = spawn(async move {
             while let Some(event) = handler.next().await {
@@ -461,13 +519,13 @@ pub mod browser {
                 }
             }
         });
-        
+
         // Create new page
         let page = browser
             .new_page("about:blank")
             .await
             .map_err(|e| Error::Navigation(e.to_string()))?;
-        
+
         // Set up request interception
         let requests: Arc<Mutex<Vec<CapturedRequest>>> =
             Arc::new(Mutex::new(Vec::<CapturedRequest>::new()));
@@ -475,13 +533,18 @@ pub mod browser {
             Arc::new(Mutex::new(Vec::<ConsoleMessage>::new()));
         let errors: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::<String>::new()));
 
+        // Throttle progress updates - track last update time
+        let last_progress_update: Arc<Mutex<Instant>> = Arc::new(Mutex::new(Instant::now()));
+        let progress_tx_clone = progress_tx.clone();
+
         // Subscribe to network events
         let requests_clone: Arc<Mutex<Vec<CapturedRequest>>> = Arc::clone(&requests);
+        let last_progress_clone = Arc::clone(&last_progress_update);
         let mut request_stream = page
             .event_listener::<EventRequestWillBeSent>()
             .await
             .map_err(|e| Error::Network(e.to_string()))?;
-        
+
         let request_task = spawn(async move {
             while let Some(event) = request_stream.next().await {
                 let mut reqs = requests_clone.lock().await;
@@ -501,136 +564,192 @@ pub mod browser {
                     from_service_worker: false,
                     timestamp: *event.timestamp.inner(),
                 });
+
+                // Throttle progress updates to every 500ms
+                let mut last_update = last_progress_clone.lock().await;
+                if last_update.elapsed() >= Duration::from_millis(500) {
+                    let total = reqs.len();
+                    let scripts = reqs.iter().filter(|r| r.resource_type.is_script()).count();
+                    let stylesheets = reqs
+                        .iter()
+                        .filter(|r| matches!(r.resource_type, ResourceType::Stylesheet))
+                        .count();
+                    let _ = progress_tx_clone.send(CaptureProgress::RequestsCaptured {
+                        total,
+                        scripts,
+                        stylesheets,
+                    });
+                    *last_update = Instant::now();
+                }
             }
         });
-        
+
         // Subscribe to response events
         let requests_clone: Arc<Mutex<Vec<CapturedRequest>>> = Arc::clone(&requests);
         let mut response_stream = page
             .event_listener::<EventResponseReceived>()
             .await
             .map_err(|e| Error::Network(e.to_string()))?;
-        
+
         let response_task = spawn(async move {
             while let Some(event) = response_stream.next().await {
                 let mut reqs = requests_clone.lock().await;
                 // Find and update the matching request
                 for req in reqs.iter_mut().rev() {
                     if req.url == event.response.url {
-                        req.status = Some(event.response.status as u16);
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        let status = event.response.status as u16;
+                        req.status = Some(status);
                         req.content_type = Some(event.response.mime_type.clone());
                         break;
                     }
                 }
             }
         });
-        
+
         // Inject script if configured
         if let Some(ref script) = config.inject_script {
             page.evaluate(script.clone())
                 .await
                 .map_err(|e| Error::JavaScript(e.to_string()))?;
         }
-        
-        // Navigate to URL
-        page.goto(parsed_url.as_str())
-            .await
-            .map_err(|e| Error::Navigation(e.to_string()))?;
-        
-        // Wait for load event
+
+        // Subscribe to load event BEFORE navigating (to avoid race condition)
         let mut load_stream = page
             .event_listener::<EventLoadEventFired>()
             .await
             .map_err(|e| Error::Navigation(e.to_string()))?;
-        
-        let timeout_result = timeout(config.timeout, async { load_stream.next().await });
-        
-        match timeout_result.await {
-            Ok(Some(_)) => {}
-            Ok(None) => return Err(Error::Timeout("Load event stream ended".to_string())),
-            Err(_) => return Err(Error::Timeout(format!("Page load timeout after {:?}", config.timeout))),
+
+        // Emit: Navigating
+        let _ = progress_tx.send(CaptureProgress::Navigating {
+            url: url.to_string(),
+        });
+
+        // Navigate to URL (returns quickly, doesn't wait for full load)
+        page.goto(parsed_url.as_str())
+            .await
+            .map_err(|e| Error::Navigation(e.to_string()))?;
+
+        let timeout_secs = config.timeout.as_secs();
+        let start = Instant::now();
+
+        loop {
+            // Wait 1 second or for load event
+            match timeout(Duration::from_secs(1), load_stream.next()).await {
+                Ok(Some(_)) => {
+                    // Load event fired
+                    let _ = progress_tx.send(CaptureProgress::PageLoaded);
+                    break;
+                }
+                Ok(None) => {
+                    return Err(Error::Timeout("Load event stream ended".to_string()));
+                }
+                Err(_) => {
+                    // 1 second timeout elapsed, check total time
+                    let elapsed = start.elapsed();
+                    if elapsed >= config.timeout {
+                        return Err(Error::Timeout(format!(
+                            "Page load timeout after {:?}",
+                            config.timeout
+                        )));
+                    }
+                    // Emit progress update
+                    let _ = progress_tx.send(CaptureProgress::WaitingForLoad {
+                        elapsed_secs: elapsed.as_secs(),
+                        timeout_secs,
+                    });
+                }
+            }
         }
-        
-        // Extra wait for dynamic content
+
+        // Extra wait for dynamic content with progress
         if !config.extra_wait.is_zero() {
-            sleep(config.extra_wait).await;
+            let total_wait = config.extra_wait.as_secs();
+            for remaining in (1..=total_wait).rev() {
+                let _ = progress_tx.send(CaptureProgress::ExtraWait {
+                    remaining_secs: remaining,
+                });
+                sleep(Duration::from_secs(1)).await;
+            }
         }
-        
+
         // Get final URL and title
         let final_url = page
             .url()
             .await
             .map_err(|e| Error::Navigation(e.to_string()))?
             .unwrap_or_else(|| url.to_string());
-        
+
         let title = page
             .get_title()
             .await
             .map_err(|e| Error::JavaScript(e.to_string()))?;
-        
+
         // Collect storage if configured
         let mut local_storage = BTreeMap::new();
         let mut session_storage = BTreeMap::new();
-        
+
         if config.capture_storage {
             // Get localStorage
-            if let Ok(result) = page.evaluate("JSON.stringify(localStorage)").await {
-                if let Ok(json) = result.into_value::<String>() {
-                    if let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(&json) {
-                        local_storage = map;
-                    }
-                }
+            if let Ok(result) = page.evaluate("JSON.stringify(localStorage)").await
+                && let Ok(json) = result.into_value::<String>()
+                && let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(&json)
+            {
+                local_storage = map;
             }
-            
+
             // Get sessionStorage
-            if let Ok(result) = page.evaluate("JSON.stringify(sessionStorage)").await {
-                if let Ok(json) = result.into_value::<String>() {
-                    if let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(&json) {
-                        session_storage = map;
-                    }
-                }
+            if let Ok(result) = page.evaluate("JSON.stringify(sessionStorage)").await
+                && let Ok(json) = result.into_value::<String>()
+                && let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(&json)
+            {
+                session_storage = map;
             }
         }
-        
+
         // Collect cookies if configured
-        let mut cookies = Vec::new();
-        if config.capture_cookies {
-            if let Ok(browser_cookies) = page.get_cookies().await {
-                cookies = browser_cookies
-                    .into_iter()
-                    .map(|c| Cookie {
-                        name: c.name,
-                        value: c.value,
-                        domain: c.domain,
-                        path: c.path,
-                        secure: c.secure,
-                        http_only: c.http_only,
-                    })
-                    .collect();
-            }
-        }
-        
+        let cookies = if config.capture_cookies
+            && let Ok(browser_cookies) = page.get_cookies().await
+        {
+            browser_cookies
+                .into_iter()
+                .map(|c| Cookie {
+                    name: c.name,
+                    value: c.value,
+                    domain: c.domain,
+                    path: c.path,
+                    secure: c.secure,
+                    http_only: c.http_only,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         // Abort event tasks
         request_task.abort();
         response_task.abort();
         handler_task.abort();
-        
+
         // Collect results - lock and clone the data
         let requests = requests.lock().await.clone();
         let console_messages = console_messages.lock().await.clone();
         let errors = errors.lock().await.clone();
-        
+
         // Extract scripts and stylesheets
         let scripts: Vec<String> = filter_scripts(&requests)
             .iter()
             .map(|r| r.url.clone())
             .collect();
-        
+
         let stylesheets: Vec<String> = filter_stylesheets(&requests)
             .iter()
             .map(|r| r.url.clone())
             .collect();
-        
+
+        // Emit: Done
+        let _ = progress_tx.send(CaptureProgress::Done);
+
         Ok(CaptureResult {
             final_url,
             title,
@@ -653,12 +772,27 @@ mod tests {
 
     #[test]
     fn test_resource_type_from_str() {
-        assert_eq!("script".parse::<ResourceType>().unwrap(), ResourceType::Script);
-        assert_eq!("Script".parse::<ResourceType>().unwrap(), ResourceType::Script);
-        assert_eq!("SCRIPT".parse::<ResourceType>().unwrap(), ResourceType::Script);
+        assert_eq!(
+            "script".parse::<ResourceType>().unwrap(),
+            ResourceType::Script
+        );
+        assert_eq!(
+            "Script".parse::<ResourceType>().unwrap(),
+            ResourceType::Script
+        );
+        assert_eq!(
+            "SCRIPT".parse::<ResourceType>().unwrap(),
+            ResourceType::Script
+        );
         assert_eq!("xhr".parse::<ResourceType>().unwrap(), ResourceType::Xhr);
-        assert_eq!("fetch".parse::<ResourceType>().unwrap(), ResourceType::Fetch);
-        assert_eq!("unknown".parse::<ResourceType>().unwrap(), ResourceType::Other);
+        assert_eq!(
+            "fetch".parse::<ResourceType>().unwrap(),
+            ResourceType::Fetch
+        );
+        assert_eq!(
+            "unknown".parse::<ResourceType>().unwrap(),
+            ResourceType::Other
+        );
     }
 
     #[test]
@@ -698,7 +832,10 @@ mod tests {
     fn test_resolve_source_map_url() {
         // Absolute URL
         assert_eq!(
-            resolve_source_map_url("https://example.com/js/app.js", "https://cdn.example.com/maps/app.js.map"),
+            resolve_source_map_url(
+                "https://example.com/js/app.js",
+                "https://cdn.example.com/maps/app.js.map"
+            ),
             Some("https://cdn.example.com/maps/app.js.map".to_string())
         );
 
@@ -716,7 +853,10 @@ mod tests {
 
         // Data URI
         assert_eq!(
-            resolve_source_map_url("https://example.com/js/app.js", "data:application/json;base64,..."),
+            resolve_source_map_url(
+                "https://example.com/js/app.js",
+                "data:application/json;base64,..."
+            ),
             Some("data:application/json;base64,...".to_string())
         );
     }

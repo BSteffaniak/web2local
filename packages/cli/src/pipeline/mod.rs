@@ -24,7 +24,9 @@ use web2local_sourcemap::{ExtractedFile, SourceMap};
 
 use crate::config::ExtractConfig;
 use crate::error::Error;
-use crate::output::{create_progress_bar, create_spinner, print_info, print_success, print_warning};
+use crate::output::{
+    create_progress_bar, create_spinner, print_info, print_success, print_warning,
+};
 
 pub use analyze::AnalysisResult;
 
@@ -85,8 +87,13 @@ impl Pipeline {
     /// Creates a new pipeline with the given configuration.
     #[must_use]
     pub fn new(config: ExtractConfig) -> Self {
-        // Create HTTP client with caching
-        let scraper = Scraper::new(HttpClient::with_cache(config.cache_dir.clone()));
+        // Create HTTP client with caching and configured timeout
+        let http_config = web2local_http::HttpClientConfig {
+            cache_dir: Some(config.cache_dir.clone()),
+            timeout: config.timeout,
+            ..Default::default()
+        };
+        let scraper = Scraper::new(HttpClient::new(http_config));
 
         Self { config, scraper }
     }
@@ -147,7 +154,10 @@ impl Pipeline {
     }
 
     /// Stage 1: Discover bundles from the page.
-    async fn discover_bundles(&self, result: &mut PipelineResult) -> Result<Vec<BundleInfo>, Error> {
+    async fn discover_bundles(
+        &self,
+        result: &mut PipelineResult,
+    ) -> Result<Vec<BundleInfo>, Error> {
         let spinner = if self.config.json_output {
             None
         } else {
@@ -156,7 +166,7 @@ impl Pipeline {
 
         #[cfg(feature = "browser")]
         let bundles = if self.config.use_browser() {
-            discover::discover_with_browser(&self.config).await?
+            discover::discover_with_browser(&self.config, &self.scraper, spinner.as_ref()).await?
         } else {
             self.scraper.scrape_page(&self.config.url).await?
         };
@@ -312,10 +322,8 @@ impl Pipeline {
 
         if let Some(spinner) = spinner {
             if stub_result.stubs_written > 0 {
-                spinner.finish_with_message(format!(
-                    "Generated {} stubs",
-                    stub_result.stubs_written
-                ));
+                spinner
+                    .finish_with_message(format!("Generated {} stubs", stub_result.stubs_written));
             } else {
                 spinner.finish_with_message("No stubs needed");
             }
@@ -380,9 +388,7 @@ pub fn check_output_directory(config: &ExtractConfig) -> Result<(), Error> {
 
         if config.json_output {
             // In JSON mode, don't prompt - just error
-            return Err(Error::OutputExists(
-                config.output_dir.display().to_string(),
-            ));
+            return Err(Error::OutputExists(config.output_dir.display().to_string()));
         }
 
         // Interactive prompt

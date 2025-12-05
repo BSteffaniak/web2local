@@ -1,6 +1,7 @@
 //! CLI configuration and argument parsing.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
@@ -80,6 +81,10 @@ pub struct ExtractArgs {
     #[cfg(feature = "browser")]
     #[arg(long)]
     pub block_media: bool,
+
+    /// Timeout in seconds for HTTP requests and page loads
+    #[arg(long, default_value = "60")]
+    pub timeout: u64,
 }
 
 /// Resolved configuration after processing CLI arguments.
@@ -121,6 +126,9 @@ pub struct ExtractConfig {
 
     /// Whether to generate manifest.
     pub generate_manifest: bool,
+
+    /// Timeout for HTTP requests and page loads.
+    pub timeout: Duration,
 
     /// Browser mode settings.
     #[cfg(feature = "browser")]
@@ -174,6 +182,7 @@ impl ExtractConfig {
             generate_stubs: !args.no_stubs,
             generate_configs: !args.no_configs,
             generate_manifest: !args.no_manifest,
+            timeout: Duration::from_secs(args.timeout),
             #[cfg(feature = "browser")]
             browser: if args.browser {
                 Some(BrowserConfig {
