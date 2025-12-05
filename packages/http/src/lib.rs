@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use switchy::http::Client;
@@ -79,10 +79,18 @@ impl Default for HttpClientConfig {
     }
 }
 
-/// An HTTP client with browser-like headers and optional caching.
-pub struct HttpClient {
+/// Internal state for the HTTP client.
+struct HttpClientInner {
     cache: Option<Cache<CachedResponse>>,
     config: HttpClientConfig,
+}
+
+/// An HTTP client with browser-like headers and optional caching.
+///
+/// This client is cheaply cloneable via internal `Arc`.
+#[derive(Clone)]
+pub struct HttpClient {
+    inner: Arc<HttpClientInner>,
 }
 
 impl HttpClient {
@@ -101,7 +109,9 @@ impl HttpClient {
             })
         });
 
-        Self { cache, config }
+        Self {
+            inner: Arc::new(HttpClientInner { cache, config }),
+        }
     }
 
     /// Creates a new HTTP client with default configuration.
@@ -140,7 +150,7 @@ impl HttpClient {
     /// * If caching operations fail
     pub async fn fetch(&self, url: &str) -> Result<CachedResponse, Error> {
         // Try cache first
-        if let Some(ref cache) = self.cache {
+        if let Some(ref cache) = self.inner.cache {
             let cache_key = Cache::<CachedResponse>::key(url);
             if let Ok(cached) = cache.get(&cache_key) {
                 return Ok(cached);
@@ -151,9 +161,9 @@ impl HttpClient {
         let response = self.make_request(url).await?;
 
         // Cache the response
-        if let Some(ref cache) = self.cache {
+        if let Some(ref cache) = self.inner.cache {
             let cache_key = Cache::<CachedResponse>::key(url);
-            let _ = cache.set_with_ttl(&cache_key, response.clone(), self.config.cache_ttl);
+            let _ = cache.set_with_ttl(&cache_key, response.clone(), self.inner.config.cache_ttl);
         }
 
         Ok(response)

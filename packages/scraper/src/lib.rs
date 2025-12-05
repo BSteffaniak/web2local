@@ -75,6 +75,12 @@ impl Scraper {
         Self::new(HttpClient::with_defaults())
     }
 
+    /// Returns a reference to the underlying HTTP client.
+    #[must_use]
+    pub const fn client(&self) -> &HttpClient {
+        &self.client
+    }
+
     /// Scrapes a page URL to discover all bundles and their source maps.
     ///
     /// # Errors

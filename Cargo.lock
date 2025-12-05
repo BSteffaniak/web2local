@@ -2752,6 +2752,7 @@ dependencies = [
 name = "web2local_capture"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "chromiumoxide",
  "futures",
  "log",
@@ -2760,6 +2761,9 @@ dependencies = [
  "switchy",
  "thiserror 2.0.17",
  "url",
+ "web2local_http",
+ "web2local_scraper",
+ "web2local_sourcemap",
 ]
 
 [[package]]

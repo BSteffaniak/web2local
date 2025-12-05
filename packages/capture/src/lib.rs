@@ -54,6 +54,20 @@ pub enum CaptureProgress {
         /// Seconds remaining.
         remaining_secs: u64,
     },
+    /// Fetching response bodies for JS/CSS resources.
+    FetchingBodies {
+        /// Number of bodies fetched so far.
+        completed: usize,
+        /// Total number of bodies to fetch.
+        total: usize,
+    },
+    /// Fetching external source map files.
+    FetchingSourceMaps {
+        /// Number of source maps fetched so far.
+        completed: usize,
+        /// Total number of source maps to fetch.
+        total: usize,
+    },
     /// Capture complete.
     Done,
 }
@@ -93,6 +107,16 @@ pub enum Error {
     #[cfg(feature = "browser")]
     #[error("Browser error: {0}")]
     Chromium(#[from] chromiumoxide::error::CdpError),
+
+    /// HTTP error (for fetching source maps).
+    #[cfg(feature = "browser")]
+    #[error("HTTP error: {0}")]
+    Http(#[from] web2local_http::Error),
+
+    /// Source map parsing error.
+    #[cfg(feature = "browser")]
+    #[error("Source map error: {0}")]
+    SourceMap(#[from] web2local_sourcemap::Error),
 }
 
 /// A captured network request.
@@ -114,6 +138,12 @@ pub struct CapturedRequest {
     pub from_service_worker: bool,
     /// Timestamp when the request was made.
     pub timestamp: f64,
+    /// Response body content (populated for JS/CSS resources in browser mode).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Response headers.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
 }
 
 /// Type of network resource.
@@ -203,6 +233,10 @@ pub struct CaptureResult {
     pub local_storage: BTreeMap<String, String>,
     /// Session storage data.
     pub session_storage: BTreeMap<String, String>,
+    /// Fully populated bundles with source maps (browser mode only).
+    #[cfg(feature = "browser")]
+    #[serde(skip)]
+    pub bundles: Vec<web2local_scraper::BundleInfo>,
 }
 
 /// A console message from the page.
@@ -449,7 +483,7 @@ pub mod browser {
     use super::*;
     use chromiumoxide::browser::{Browser, BrowserConfig};
     use chromiumoxide::cdp::browser_protocol::network::{
-        EventRequestWillBeSent, EventResponseReceived,
+        EventRequestWillBeSent, EventResponseReceived, GetResponseBodyParams, RequestId,
     };
     use chromiumoxide::cdp::browser_protocol::page::EventLoadEventFired;
     use chromiumoxide::handler::viewport::Viewport;
@@ -461,8 +495,19 @@ pub mod browser {
     use switchy::unsync::sync::mpsc::Sender as MpscSender;
     use switchy::unsync::task::spawn;
     use switchy::unsync::time::{sleep, timeout};
+    use web2local_http::HttpClient;
+    use web2local_scraper::{BundleInfo, BundleKind};
+    use web2local_sourcemap::{SourceMap, find_source_map_url, is_data_uri};
 
     /// Captures a page using a headless browser with progress reporting.
+    ///
+    /// This function:
+    /// 1. Launches a headless browser and navigates to the URL
+    /// 2. Captures all network requests and responses
+    /// 3. Fetches response bodies for JS/CSS resources
+    /// 4. Extracts source map URLs from response headers and content
+    /// 5. Fetches and parses source maps (both external and inline)
+    /// 6. Returns fully-populated `BundleInfo` entries with source maps
     ///
     /// # Errors
     ///
@@ -471,6 +516,7 @@ pub mod browser {
     pub async fn capture_page(
         url: &str,
         config: &CaptureConfig,
+        http_client: &HttpClient,
         progress_tx: MpscSender<CaptureProgress>,
     ) -> Result<CaptureResult, Error> {
         let parsed_url = Url::parse(url)?;
@@ -532,6 +578,9 @@ pub mod browser {
         let console_messages: Arc<Mutex<Vec<ConsoleMessage>>> =
             Arc::new(Mutex::new(Vec::<ConsoleMessage>::new()));
         let errors: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::<String>::new()));
+        // Track request IDs for JS/CSS resources (to fetch bodies later)
+        let js_css_request_ids: Arc<Mutex<Vec<(RequestId, usize)>>> =
+            Arc::new(Mutex::new(Vec::new()));
 
         // Throttle progress updates - track last update time
         let last_progress_update: Arc<Mutex<Instant>> = Arc::new(Mutex::new(Instant::now()));
@@ -563,6 +612,8 @@ pub mod browser {
                     body_size: None,
                     from_service_worker: false,
                     timestamp: *event.timestamp.inner(),
+                    body: None,
+                    headers: BTreeMap::new(),
                 });
 
                 // Throttle progress updates to every 500ms
@@ -586,6 +637,7 @@ pub mod browser {
 
         // Subscribe to response events
         let requests_clone: Arc<Mutex<Vec<CapturedRequest>>> = Arc::clone(&requests);
+        let js_css_request_ids_clone = Arc::clone(&js_css_request_ids);
         let mut response_stream = page
             .event_listener::<EventResponseReceived>()
             .await
@@ -595,12 +647,30 @@ pub mod browser {
             while let Some(event) = response_stream.next().await {
                 let mut reqs = requests_clone.lock().await;
                 // Find and update the matching request
-                for req in reqs.iter_mut().rev() {
+                for (idx, req) in reqs.iter_mut().enumerate().rev() {
                     if req.url == event.response.url {
                         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                         let status = event.response.status as u16;
                         req.status = Some(status);
                         req.content_type = Some(event.response.mime_type.clone());
+
+                        // Store response headers
+                        if let Some(headers_map) = event.response.headers.inner().as_object() {
+                            for (key, value) in headers_map {
+                                if let Some(v) = value.as_str() {
+                                    req.headers.insert(key.to_lowercase(), v.to_string());
+                                }
+                            }
+                        }
+
+                        // Track JS/CSS request IDs for body fetching
+                        if matches!(
+                            req.resource_type,
+                            ResourceType::Script | ResourceType::Stylesheet
+                        ) {
+                            let mut ids = js_css_request_ids_clone.lock().await;
+                            ids.push((event.request_id.clone(), idx));
+                        }
                         break;
                     }
                 }
@@ -729,12 +799,63 @@ pub mod browser {
         // Abort event tasks
         request_task.abort();
         response_task.abort();
-        handler_task.abort();
 
         // Collect results - lock and clone the data
-        let requests = requests.lock().await.clone();
+        let mut requests = requests.lock().await.clone();
         let console_messages = console_messages.lock().await.clone();
         let errors = errors.lock().await.clone();
+        let js_css_ids = js_css_request_ids.lock().await.clone();
+
+        // Fetch response bodies for JS/CSS resources
+        let total_bodies = js_css_ids.len();
+        for (i, (request_id, req_idx)) in js_css_ids.iter().enumerate() {
+            let _ = progress_tx.send(CaptureProgress::FetchingBodies {
+                completed: i,
+                total: total_bodies,
+            });
+
+            match page
+                .execute(GetResponseBodyParams::new(request_id.clone()))
+                .await
+            {
+                Ok(response) => {
+                    let body = if response.base64_encoded {
+                        // Decode base64
+                        use base64::Engine;
+                        match base64::engine::general_purpose::STANDARD
+                            .decode(response.body.as_bytes())
+                        {
+                            Ok(bytes) => String::from_utf8(bytes).ok(),
+                            Err(e) => {
+                                log::warn!(
+                                    "Failed to decode base64 body for {}: {e}",
+                                    requests[*req_idx].url
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        Some(response.body.clone())
+                    };
+                    requests[*req_idx].body = body;
+                }
+                Err(e) => {
+                    log::debug!(
+                        "Failed to get response body for {}: {e}",
+                        requests[*req_idx].url
+                    );
+                }
+            }
+        }
+
+        // Final progress update for bodies
+        let _ = progress_tx.send(CaptureProgress::FetchingBodies {
+            completed: total_bodies,
+            total: total_bodies,
+        });
+
+        // Now close the browser
+        handler_task.abort();
 
         // Extract scripts and stylesheets
         let scripts: Vec<String> = filter_scripts(&requests)
@@ -747,6 +868,105 @@ pub mod browser {
             .map(|r| r.url.clone())
             .collect();
 
+        // Build bundle data: extract source map URLs from headers and content
+        let mut bundle_data: Vec<(String, BundleKind, Option<String>)> = Vec::new();
+
+        for req in &requests {
+            if !matches!(
+                req.resource_type,
+                ResourceType::Script | ResourceType::Stylesheet
+            ) {
+                continue;
+            }
+
+            let kind = if req.resource_type == ResourceType::Script {
+                BundleKind::JavaScript
+            } else {
+                BundleKind::Css
+            };
+
+            // Check SourceMap header first (case-insensitive)
+            let source_map_url = req
+                .headers
+                .get("sourcemap")
+                .or_else(|| req.headers.get("x-sourcemap"))
+                .cloned()
+                .or_else(|| {
+                    // Parse from body content
+                    req.body.as_ref().and_then(|body| find_source_map_url(body))
+                });
+
+            // Resolve relative URL
+            let resolved_url = source_map_url.and_then(|sm_url| {
+                if is_data_uri(&sm_url) || sm_url.starts_with("http") {
+                    Some(sm_url)
+                } else {
+                    resolve_source_map_url(&req.url, &sm_url)
+                }
+            });
+
+            bundle_data.push((req.url.clone(), kind, resolved_url));
+        }
+
+        // Fetch and parse source maps
+        let mut bundles: Vec<BundleInfo> = Vec::new();
+        let mut source_map_urls: Vec<String> = Vec::new();
+        let total_maps = bundle_data.len();
+
+        for (i, (bundle_url, kind, source_map_url)) in bundle_data.into_iter().enumerate() {
+            let _ = progress_tx.send(CaptureProgress::FetchingSourceMaps {
+                completed: i,
+                total: total_maps,
+            });
+
+            let (resolved_url, source_map) = match source_map_url {
+                Some(ref sm_url) if is_data_uri(sm_url) => {
+                    // Inline data URI - parse directly
+                    match SourceMap::from_data_uri(sm_url) {
+                        Ok(sm) => {
+                            source_map_urls.push(sm_url.clone());
+                            (Some(sm_url.clone()), Some(sm))
+                        }
+                        Err(e) => {
+                            log::warn!("Failed to parse inline source map for {bundle_url}: {e}");
+                            (Some(sm_url.clone()), None)
+                        }
+                    }
+                }
+                Some(ref sm_url) => {
+                    // External source map - fetch it
+                    source_map_urls.push(sm_url.clone());
+                    match http_client.fetch_text(sm_url).await {
+                        Ok(content) => match SourceMap::parse(&content) {
+                            Ok(sm) => (Some(sm_url.clone()), Some(sm)),
+                            Err(e) => {
+                                log::warn!("Failed to parse source map {sm_url}: {e}");
+                                (Some(sm_url.clone()), None)
+                            }
+                        },
+                        Err(e) => {
+                            log::warn!("Failed to fetch source map {sm_url}: {e}");
+                            (Some(sm_url.clone()), None)
+                        }
+                    }
+                }
+                None => (None, None),
+            };
+
+            bundles.push(BundleInfo {
+                url: bundle_url,
+                kind,
+                source_map_url: resolved_url,
+                source_map,
+            });
+        }
+
+        // Final progress update for source maps
+        let _ = progress_tx.send(CaptureProgress::FetchingSourceMaps {
+            completed: total_maps,
+            total: total_maps,
+        });
+
         // Emit: Done
         let _ = progress_tx.send(CaptureProgress::Done);
 
@@ -756,12 +976,13 @@ pub mod browser {
             requests,
             scripts,
             stylesheets,
-            source_maps: Vec::new(), // Would need to fetch and parse scripts
+            source_maps: source_map_urls,
             errors,
             console_messages,
             cookies,
             local_storage,
             session_storage,
+            bundles,
         })
     }
 }
@@ -873,6 +1094,8 @@ mod tests {
                 body_size: None,
                 from_service_worker: false,
                 timestamp: 0.0,
+                body: None,
+                headers: BTreeMap::new(),
             },
             CapturedRequest {
                 url: "https://example.com/styles.css".to_string(),
@@ -883,6 +1106,8 @@ mod tests {
                 body_size: None,
                 from_service_worker: false,
                 timestamp: 0.0,
+                body: None,
+                headers: BTreeMap::new(),
             },
         ];
 
@@ -903,6 +1128,8 @@ mod tests {
                 body_size: None,
                 from_service_worker: false,
                 timestamp: 0.0,
+                body: None,
+                headers: BTreeMap::new(),
             },
             CapturedRequest {
                 url: "https://example.com/app.js".to_string(),
@@ -913,6 +1140,8 @@ mod tests {
                 body_size: None,
                 from_service_worker: false,
                 timestamp: 0.0,
+                body: None,
+                headers: BTreeMap::new(),
             },
         ];
 
@@ -950,6 +1179,8 @@ mod tests {
             cookies: vec![],
             local_storage: BTreeMap::new(),
             session_storage: BTreeMap::new(),
+            #[cfg(feature = "browser")]
+            bundles: vec![],
         };
 
         let json = serde_json::to_string(&result).unwrap();

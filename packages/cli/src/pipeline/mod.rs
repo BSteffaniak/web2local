@@ -18,7 +18,6 @@ mod stubs;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use web2local_http::HttpClient;
 use web2local_scraper::{BundleInfo, Scraper};
 use web2local_sourcemap::{ExtractedFile, SourceMap};
 
@@ -93,7 +92,8 @@ impl Pipeline {
             timeout: config.timeout,
             ..Default::default()
         };
-        let scraper = Scraper::new(HttpClient::new(http_config));
+        let http_client = web2local_http::HttpClient::new(http_config);
+        let scraper = Scraper::new(http_client);
 
         Self { config, scraper }
     }
@@ -166,7 +166,8 @@ impl Pipeline {
 
         #[cfg(feature = "browser")]
         let bundles = if self.config.use_browser() {
-            discover::discover_with_browser(&self.config, &self.scraper, spinner.as_ref()).await?
+            discover::discover_with_browser(&self.config, self.scraper.client(), spinner.as_ref())
+                .await?
         } else {
             self.scraper.scrape_page(&self.config.url).await?
         };
@@ -184,6 +185,10 @@ impl Pipeline {
     }
 
     /// Stage 2: Fetch source maps for all bundles.
+    ///
+    /// In browser mode, source maps are already fetched during capture,
+    /// so this stage just extracts them from the bundles.
+    #[allow(clippy::unused_async)]
     async fn fetch_source_maps(
         &self,
         bundles: &[BundleInfo],
@@ -214,6 +219,18 @@ impl Pipeline {
 
         let mut source_maps = Vec::new();
 
+        // In browser mode, source maps are already populated
+        #[cfg(feature = "browser")]
+        if self.config.use_browser() {
+            for bundle in bundles_with_maps {
+                if let Some(map) = bundle.source_map.clone() {
+                    source_maps.push((bundle, map));
+                }
+            }
+            return source_maps;
+        }
+
+        // In scraper mode, fetch source maps
         for bundle in bundles_with_maps {
             match fetch::fetch_source_map(&self.scraper, &bundle).await {
                 Ok(map) => {

@@ -3,7 +3,9 @@
 #[cfg(feature = "browser")]
 use indicatif::ProgressBar;
 #[cfg(feature = "browser")]
-use web2local_scraper::{BundleInfo, BundleKind, Scraper};
+use web2local_http::HttpClient;
+#[cfg(feature = "browser")]
+use web2local_scraper::BundleInfo;
 
 #[cfg(feature = "browser")]
 use crate::config::ExtractConfig;
@@ -42,13 +44,14 @@ fn truncate_url(url: &str, max_len: usize) -> String {
 
 /// Discovers bundles using a headless browser with real-time progress updates.
 ///
-/// After capturing script URLs from the browser, uses the scraper to fetch
-/// each script and discover its source map URL.
+/// The browser captures network requests, fetches response bodies for JS/CSS,
+/// extracts source map URLs from headers and content, and fetches external source maps.
+/// Returns fully-populated `BundleInfo` entries with source maps already parsed.
 #[cfg(feature = "browser")]
 #[allow(clippy::too_many_lines)]
 pub async fn discover_with_browser(
     config: &ExtractConfig,
-    scraper: &Scraper,
+    http_client: &HttpClient,
     spinner: Option<&ProgressBar>,
 ) -> Result<Vec<BundleInfo>, Error> {
     use switchy::unsync::sync::mpsc::unbounded;
@@ -76,9 +79,13 @@ pub async fn discover_with_browser(
     // Clone values for the spawned task
     let url = config.url.clone();
     let capture_config_clone = capture_config.clone();
+    let http_client_clone = http_client.clone();
 
     // Spawn the capture task
-    let capture_handle = spawn(async move { capture_page(&url, &capture_config_clone, tx).await });
+    let capture_handle =
+        spawn(
+            async move { capture_page(&url, &capture_config_clone, &http_client_clone, tx).await },
+        );
 
     // Process progress updates
     let timeout_secs = config.timeout.as_secs();
@@ -104,6 +111,12 @@ pub async fn discover_with_browser(
                 CaptureProgress::ExtraWait { remaining_secs } => {
                     format!("Waiting {remaining_secs}s for dynamic content...")
                 }
+                CaptureProgress::FetchingBodies { completed, total } => {
+                    format!("Fetching response bodies... [{completed}/{total}]")
+                }
+                CaptureProgress::FetchingSourceMaps { completed, total } => {
+                    format!("Fetching source maps... [{completed}/{total}]")
+                }
                 CaptureProgress::Done => "Capture complete".to_string(),
             };
             spinner.set_message(msg);
@@ -121,63 +134,17 @@ pub async fn discover_with_browser(
         )))
     })??;
 
-    // Now fetch each bundle to discover source maps
-    if let Some(spinner) = spinner {
-        spinner.set_message("Discovering source maps...");
-    }
+    // Browser capture already fetched response bodies, extracted source map URLs,
+    // and fetched/parsed source maps - return the fully-populated bundles directly
+    log::debug!(
+        "Browser capture returned {} bundles ({} with source maps)",
+        result.bundles.len(),
+        result
+            .bundles
+            .iter()
+            .filter(|b| b.source_map.is_some())
+            .count()
+    );
 
-    let mut bundles = Vec::new();
-
-    // Process scripts - fetch each to find sourceMappingURL
-    for script_url in &result.scripts {
-        match scraper
-            .discover_bundle(script_url, BundleKind::JavaScript)
-            .await
-        {
-            Ok(bundle) => {
-                log::debug!(
-                    "Script {}: source_map_url = {:?}",
-                    script_url,
-                    bundle.source_map_url
-                );
-                bundles.push(bundle);
-            }
-            Err(e) => {
-                log::warn!("Failed to fetch script {script_url}: {e}");
-                // Still add the bundle without source map info
-                bundles.push(BundleInfo {
-                    url: script_url.clone(),
-                    kind: BundleKind::JavaScript,
-                    source_map_url: None,
-                    source_map: None,
-                });
-            }
-        }
-    }
-
-    // Process stylesheets - fetch each to find sourceMappingURL
-    for css_url in &result.stylesheets {
-        match scraper.discover_bundle(css_url, BundleKind::Css).await {
-            Ok(bundle) => {
-                log::debug!(
-                    "Stylesheet {}: source_map_url = {:?}",
-                    css_url,
-                    bundle.source_map_url
-                );
-                bundles.push(bundle);
-            }
-            Err(e) => {
-                log::warn!("Failed to fetch stylesheet {css_url}: {e}");
-                // Still add the bundle without source map info
-                bundles.push(BundleInfo {
-                    url: css_url.clone(),
-                    kind: BundleKind::Css,
-                    source_map_url: None,
-                    source_map: None,
-                });
-            }
-        }
-    }
-
-    Ok(bundles)
+    Ok(result.bundles)
 }

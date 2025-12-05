@@ -11,6 +11,7 @@ repository.workspace = true
 version.workspace = true
 
 [dependencies]
+base64 = { workspace = true, features = ["std"], optional = true }
 chromiumoxide = { workspace = true, features = ["tokio-runtime"], optional = true }
 futures = { workspace = true, features = ["std", "async-await"] }
 log = { workspace = true }
@@ -25,9 +26,14 @@ switchy = { workspace = true, features = [
 thiserror = { workspace = true }
 url = { workspace = true, features = ["serde"] }
 
+# Browser-only dependencies for full capture with source map extraction
+web2local_http = { workspace = true, optional = true }
+web2local_scraper = { workspace = true, optional = true }
+web2local_sourcemap = { workspace = true, optional = true }
+
 [dev-dependencies]
 
 [features]
 default = []
 fail-on-warnings = []
-browser = ["chromiumoxide"]
+browser = ["base64", "chromiumoxide", "web2local_http", "web2local_scraper", "web2local_sourcemap"]
