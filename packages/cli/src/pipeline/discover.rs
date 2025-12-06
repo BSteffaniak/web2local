@@ -73,6 +73,14 @@ pub async fn discover_with_browser(
         capture_config = capture_config.fast_mode();
     }
 
+    // Apply static capture settings from CLI config
+    capture_config.capture_static = config.capture_static;
+    capture_config.capture_images = config.capture_images;
+    capture_config.capture_fonts = config.capture_fonts;
+    capture_config.capture_media = config.capture_media;
+    capture_config.capture_external = config.capture_external;
+    capture_config.max_asset_size = config.max_asset_size;
+
     // Create channel for progress updates
     let (tx, mut rx) = unbounded::<CaptureProgress>();
 

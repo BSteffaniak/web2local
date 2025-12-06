@@ -27,6 +27,7 @@ thiserror = { workspace = true }
 url = { workspace = true, features = ["serde"] }
 
 # Browser-only dependencies for full capture with source map extraction
+web2local_asset = { workspace = true, optional = true }
 web2local_http = { workspace = true, optional = true }
 web2local_scraper = { workspace = true, optional = true }
 web2local_sourcemap = { workspace = true, optional = true }
@@ -36,5 +37,12 @@ web2local_sourcemap = { workspace = true, optional = true }
 [features]
 default = []
 fail-on-warnings = []
-browser = ["base64", "chromiumoxide", "web2local_http", "web2local_scraper", "web2local_sourcemap"]
+browser = [
+    "base64",
+    "chromiumoxide",
+    "web2local_asset",
+    "web2local_http",
+    "web2local_scraper",
+    "web2local_sourcemap",
+]
 browser-vendored = ["browser", "chromiumoxide/_fetcher-rustls-tokio"]

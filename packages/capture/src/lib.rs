@@ -141,6 +141,9 @@ pub struct CapturedRequest {
     /// Response body content (populated for JS/CSS resources in browser mode).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// Response body as bytes (for binary assets like images/fonts).
+    #[serde(skip)]
+    pub body_bytes: Option<Vec<u8>>,
     /// Response headers.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
@@ -233,10 +236,16 @@ pub struct CaptureResult {
     pub local_storage: BTreeMap<String, String>,
     /// Session storage data.
     pub session_storage: BTreeMap<String, String>,
+    /// HTML document content (the main page).
+    pub html_document: Option<String>,
     /// Fully populated bundles with source maps (browser mode only).
     #[cfg(feature = "browser")]
     #[serde(skip)]
     pub bundles: Vec<web2local_scraper::BundleInfo>,
+    /// Captured static assets (browser mode only).
+    #[cfg(feature = "browser")]
+    #[serde(skip)]
+    pub static_assets: Vec<web2local_asset::CapturedAsset>,
 }
 
 /// A console message from the page.
@@ -297,6 +306,18 @@ pub struct CaptureConfig {
     pub block_fonts: bool,
     /// Custom JavaScript to inject before page load.
     pub inject_script: Option<String>,
+    /// Whether to capture static assets (images, fonts, media, etc.).
+    pub capture_static: bool,
+    /// Whether to capture images.
+    pub capture_images: bool,
+    /// Whether to capture fonts.
+    pub capture_fonts: bool,
+    /// Whether to capture media (video/audio).
+    pub capture_media: bool,
+    /// Whether to capture external/cross-origin assets.
+    pub capture_external: bool,
+    /// Maximum asset size in bytes (default 50MB).
+    pub max_asset_size: usize,
 }
 
 impl Default for CaptureConfig {
@@ -315,6 +336,12 @@ impl Default for CaptureConfig {
             block_images: false,
             block_fonts: false,
             inject_script: None,
+            capture_static: true,
+            capture_images: true,
+            capture_fonts: true,
+            capture_media: false, // Large files, opt-in
+            capture_external: true,
+            max_asset_size: 50 * 1024 * 1024, // 50MB
         }
     }
 }
@@ -495,6 +522,7 @@ pub mod browser {
     use switchy::unsync::sync::mpsc::Sender as MpscSender;
     use switchy::unsync::task::spawn;
     use switchy::unsync::time::{sleep, timeout};
+    use web2local_asset::{AssetType, CapturedAsset, url_to_local_path};
     use web2local_http::HttpClient;
     use web2local_scraper::{BundleInfo, BundleKind};
     use web2local_sourcemap::{SourceMap, find_source_map_url, is_data_uri};
@@ -629,6 +657,7 @@ pub mod browser {
                     from_service_worker: false,
                     timestamp: *event.timestamp.inner(),
                     body: None,
+                    body_bytes: None,
                     headers: BTreeMap::new(),
                 });
 
@@ -778,6 +807,18 @@ pub mod browser {
             .await
             .map_err(|e| Error::JavaScript(e.to_string()))?;
         log::debug!("Final URL: {final_url}, Title: {title:?}");
+
+        // Capture the HTML document content
+        let html_document = match page.content().await {
+            Ok(html) => {
+                log::debug!("Captured HTML document: {} bytes", html.len());
+                Some(html)
+            }
+            Err(e) => {
+                log::warn!("Failed to capture HTML document: {e}");
+                None
+            }
+        };
 
         // Collect storage if configured
         let mut local_storage = BTreeMap::new();
@@ -1001,6 +1042,13 @@ pub mod browser {
             total: total_maps,
         });
 
+        // Capture static assets if enabled
+        let static_assets = if config.capture_static {
+            capture_static_assets(&requests, &final_url, config, http_client).await
+        } else {
+            Vec::new()
+        };
+
         // Emit: Done
         let _ = progress_tx.send(CaptureProgress::Done);
 
@@ -1024,8 +1072,129 @@ pub mod browser {
             cookies,
             local_storage,
             session_storage,
+            html_document,
             bundles,
+            static_assets,
         })
+    }
+
+    /// Captures static assets (images, fonts, media) from the network requests.
+    ///
+    /// This function processes captured requests and downloads binary content
+    /// for assets that match the capture configuration.
+    async fn capture_static_assets(
+        requests: &[CapturedRequest],
+        base_url: &str,
+        config: &CaptureConfig,
+        http_client: &HttpClient,
+    ) -> Vec<CapturedAsset> {
+        let mut assets = Vec::new();
+        let mut seen_urls = std::collections::BTreeSet::new();
+
+        for req in requests {
+            // Skip if we've already processed this URL
+            if seen_urls.contains(&req.url) {
+                continue;
+            }
+
+            // Determine asset type from resource type or content type
+            let asset_type = match req.resource_type {
+                ResourceType::Image => AssetType::Image,
+                ResourceType::Font => AssetType::Font,
+                ResourceType::Media => AssetType::Media,
+                ResourceType::Stylesheet => AssetType::Css,
+                _ => {
+                    // Check content type if available
+                    req.content_type
+                        .as_ref()
+                        .map_or(AssetType::Other, |ct| AssetType::from_content_type(ct))
+                }
+            };
+
+            // Check if we should capture this asset type
+            // Note: CSS/JS are handled separately via bundles
+            let should_capture = match asset_type {
+                AssetType::Image => config.capture_images,
+                AssetType::Font => config.capture_fonts,
+                AssetType::Media => config.capture_media,
+                AssetType::Css | AssetType::JavaScript | AssetType::Html | AssetType::Other => {
+                    false
+                }
+            };
+
+            if !should_capture {
+                continue;
+            }
+
+            // Check if it's external and if we're capturing external assets
+            if !config.capture_external
+                && let (Ok(req_url), Ok(base)) = (Url::parse(&req.url), Url::parse(base_url))
+                && req_url.origin() != base.origin()
+            {
+                continue;
+            }
+
+            // Check file size limit
+            #[allow(clippy::cast_possible_truncation)]
+            if let Some(size) = req.body_size
+                && (size as usize) > config.max_asset_size
+            {
+                log::debug!("Skipping {} - exceeds max size: {size} bytes", req.url);
+                continue;
+            }
+
+            // Generate local path
+            let local_path = match url_to_local_path(&req.url, base_url) {
+                Ok(path) => path,
+                Err(e) => {
+                    log::debug!("Failed to generate local path for {}: {e}", req.url);
+                    continue;
+                }
+            };
+
+            // Use body_bytes if already captured, otherwise fetch the asset
+            let content = if let Some(ref bytes) = req.body_bytes {
+                Some(bytes.clone())
+            } else {
+                // Fetch the asset content
+                match http_client.fetch_bytes(&req.url).await {
+                    Ok(bytes) => {
+                        if bytes.len() > config.max_asset_size {
+                            log::debug!(
+                                "Skipping {} - fetched size exceeds max: {} bytes",
+                                req.url,
+                                bytes.len()
+                            );
+                            continue;
+                        }
+                        Some(bytes)
+                    }
+                    Err(e) => {
+                        log::debug!("Failed to fetch {}: {e}", req.url);
+                        continue;
+                    }
+                }
+            };
+
+            if let Some(bytes) = content {
+                let content_type = req
+                    .content_type
+                    .clone()
+                    .unwrap_or_else(|| "application/octet-stream".to_string());
+
+                seen_urls.insert(req.url.clone());
+                assets.push(CapturedAsset::new_binary(
+                    req.url.clone(),
+                    local_path,
+                    content_type,
+                    bytes,
+                    false,
+                ));
+            }
+        }
+
+        log::debug!("Captured {} static assets", assets.len());
+        assets
     }
 }
 
@@ -1137,6 +1306,7 @@ mod tests {
                 from_service_worker: false,
                 timestamp: 0.0,
                 body: None,
+                body_bytes: None,
                 headers: BTreeMap::new(),
             },
             CapturedRequest {
@@ -1149,6 +1319,7 @@ mod tests {
                 from_service_worker: false,
                 timestamp: 0.0,
                 body: None,
+                body_bytes: None,
                 headers: BTreeMap::new(),
             },
         ];
@@ -1171,6 +1342,7 @@ mod tests {
                 from_service_worker: false,
                 timestamp: 0.0,
                 body: None,
+                body_bytes: None,
                 headers: BTreeMap::new(),
             },
             CapturedRequest {
@@ -1183,6 +1355,7 @@ mod tests {
                 from_service_worker: false,
                 timestamp: 0.0,
                 body: None,
+                body_bytes: None,
                 headers: BTreeMap::new(),
             },
         ];
@@ -1221,8 +1394,11 @@ mod tests {
             cookies: vec![],
             local_storage: BTreeMap::new(),
             session_storage: BTreeMap::new(),
+            html_document: None,
             #[cfg(feature = "browser")]
             bundles: vec![],
+            #[cfg(feature = "browser")]
+            static_assets: vec![],
         };
 
         let json = serde_json::to_string(&result).unwrap();

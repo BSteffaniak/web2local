@@ -27,6 +27,7 @@ web2local_css = { version = "0.1.0", path = "packages/css", default-features = f
 web2local_stub = { version = "0.1.0", path = "packages/stub", default-features = false }
 web2local_capture = { version = "0.1.0", path = "packages/capture", default-features = false }
 web2local_manifest = { version = "0.1.0", path = "packages/manifest", default-features = false }
+web2local_asset = { version = "0.1.0", path = "packages/asset", default-features = false }
 
 # Async runtime & I/O - SWITCHY (not tokio directly)
 switchy = { git = "https://github.com/MoosicBox/MoosicBox", default-features = false }

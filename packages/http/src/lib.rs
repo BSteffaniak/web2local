@@ -141,6 +141,20 @@ impl HttpClient {
         Ok(response.body)
     }
 
+    /// Fetches a URL and returns the response body as bytes.
+    ///
+    /// This method bypasses the cache and fetches directly since binary data
+    /// is not cached by this client.
+    ///
+    /// # Errors
+    ///
+    /// * If the HTTP request fails
+    /// * If the response status is not successful (2xx)
+    pub async fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, Error> {
+        let response = self.make_binary_request(url).await?;
+        Ok(response)
+    }
+
     /// Fetches a URL and returns the full cached response.
     ///
     /// # Errors
@@ -210,6 +224,38 @@ impl HttpClient {
             headers,
             status,
         })
+    }
+
+    /// Makes an HTTP request for binary content with browser-like headers.
+    async fn make_binary_request(&self, url: &str) -> Result<Vec<u8>, Error> {
+        let parsed_url = Url::parse(url)?;
+        let referer = format!(
+            "{}://{}",
+            parsed_url.scheme(),
+            parsed_url.host_str().unwrap_or("")
+        );
+
+        let response = CLIENT
+            .get(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "*/*")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Referer", &referer)
+            .send()
+            .await?;
+
+        let status = response.status().as_u16();
+
+        if !is_success_status(status) {
+            return Err(Error::HttpStatus {
+                status,
+                url: url.to_string(),
+            });
+        }
+
+        let bytes = response.bytes().await?;
+
+        Ok(bytes.to_vec())
     }
 
     /// Fetches a URL and parses the response as JSON.

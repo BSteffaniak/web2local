@@ -92,6 +92,36 @@ pub struct ExtractArgs {
     /// With this flag, ALL bundles are saved (useful for debugging or archival).
     #[arg(long)]
     pub save_bundles: bool,
+
+    /// Skip static asset capture (HTML, images, fonts, etc.)
+    #[cfg(feature = "browser")]
+    #[arg(long)]
+    pub no_static: bool,
+
+    /// Skip image capture
+    #[cfg(feature = "browser")]
+    #[arg(long)]
+    pub no_images: bool,
+
+    /// Skip font capture
+    #[cfg(feature = "browser")]
+    #[arg(long)]
+    pub no_fonts: bool,
+
+    /// Capture media files (video/audio) - disabled by default due to size
+    #[cfg(feature = "browser")]
+    #[arg(long)]
+    pub capture_media: bool,
+
+    /// Skip external/cross-origin asset capture
+    #[cfg(feature = "browser")]
+    #[arg(long)]
+    pub no_external: bool,
+
+    /// Maximum asset size in bytes (default: 50MB)
+    #[cfg(feature = "browser")]
+    #[arg(long, default_value = "52428800")]
+    pub max_asset_size: usize,
 }
 
 /// Resolved configuration after processing CLI arguments.
@@ -140,6 +170,30 @@ pub struct ExtractConfig {
     /// Whether to save all bundles (including those with source maps).
     /// By default, only bundles without source maps are saved.
     pub save_all_bundles: bool,
+
+    /// Whether to capture static assets.
+    #[cfg(feature = "browser")]
+    pub capture_static: bool,
+
+    /// Whether to capture images.
+    #[cfg(feature = "browser")]
+    pub capture_images: bool,
+
+    /// Whether to capture fonts.
+    #[cfg(feature = "browser")]
+    pub capture_fonts: bool,
+
+    /// Whether to capture media (video/audio).
+    #[cfg(feature = "browser")]
+    pub capture_media: bool,
+
+    /// Whether to capture external/cross-origin assets.
+    #[cfg(feature = "browser")]
+    pub capture_external: bool,
+
+    /// Maximum asset size in bytes.
+    #[cfg(feature = "browser")]
+    pub max_asset_size: usize,
 
     /// Browser mode settings.
     #[cfg(feature = "browser")]
@@ -195,6 +249,18 @@ impl ExtractConfig {
             generate_manifest: !args.no_manifest,
             timeout: Duration::from_secs(args.timeout),
             save_all_bundles: args.save_bundles,
+            #[cfg(feature = "browser")]
+            capture_static: !args.no_static,
+            #[cfg(feature = "browser")]
+            capture_images: !args.no_images,
+            #[cfg(feature = "browser")]
+            capture_fonts: !args.no_fonts,
+            #[cfg(feature = "browser")]
+            capture_media: args.capture_media,
+            #[cfg(feature = "browser")]
+            capture_external: !args.no_external,
+            #[cfg(feature = "browser")]
+            max_asset_size: args.max_asset_size,
             #[cfg(feature = "browser")]
             browser: if args.browser {
                 Some(BrowserConfig {

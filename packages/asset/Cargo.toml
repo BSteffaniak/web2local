@@ -1,0 +1,24 @@
+[package]
+name = "web2local_asset"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+readme.workspace = true
+description = "Static asset capture, path generation, and URL rewriting for web2local"
+keywords = ["web", "asset", "capture", "offline"]
+categories = ["web-programming"]
+
+[features]
+default = []
+fail-on-warnings = []
+
+[dependencies]
+md-5 = { workspace = true }
+regex = { workspace = true, features = ["std", "unicode-perl"] }
+serde = { workspace = true, features = ["std", "derive"] }
+thiserror = { workspace = true, features = ["std"] }
+url = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
