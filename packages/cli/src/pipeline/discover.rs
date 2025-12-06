@@ -3,6 +3,8 @@
 #[cfg(feature = "browser")]
 use indicatif::ProgressBar;
 #[cfg(feature = "browser")]
+use web2local_asset::CapturedAsset;
+#[cfg(feature = "browser")]
 use web2local_http::HttpClient;
 #[cfg(feature = "browser")]
 use web2local_scraper::BundleInfo;
@@ -11,6 +13,19 @@ use web2local_scraper::BundleInfo;
 use crate::config::ExtractConfig;
 #[cfg(feature = "browser")]
 use crate::error::Error;
+
+/// Result of browser-based discovery including bundles, HTML, and static assets.
+#[cfg(feature = "browser")]
+pub struct BrowserDiscoveryResult {
+    /// JavaScript and CSS bundles discovered.
+    pub bundles: Vec<BundleInfo>,
+    /// The captured HTML document content.
+    pub html_document: Option<String>,
+    /// Captured static assets (images, fonts, etc.).
+    pub static_assets: Vec<CapturedAsset>,
+    /// The final URL after any redirects.
+    pub final_url: String,
+}
 
 /// Truncates a URL for display, keeping the most informative parts.
 #[cfg(feature = "browser")]
@@ -46,14 +61,15 @@ fn truncate_url(url: &str, max_len: usize) -> String {
 ///
 /// The browser captures network requests, fetches response bodies for JS/CSS,
 /// extracts source map URLs from headers and content, and fetches external source maps.
-/// Returns fully-populated `BundleInfo` entries with source maps already parsed.
+/// Returns fully-populated `BundleInfo` entries with source maps already parsed,
+/// along with the HTML document and any captured static assets.
 #[cfg(feature = "browser")]
 #[allow(clippy::too_many_lines)]
 pub async fn discover_with_browser(
     config: &ExtractConfig,
     http_client: &HttpClient,
     spinner: Option<&ProgressBar>,
-) -> Result<Vec<BundleInfo>, Error> {
+) -> Result<BrowserDiscoveryResult, Error> {
     use switchy::unsync::sync::mpsc::unbounded;
     use switchy::unsync::task::spawn;
     use web2local_capture::{CaptureConfig, CaptureProgress, browser::capture_page};
@@ -145,14 +161,20 @@ pub async fn discover_with_browser(
     // Browser capture already fetched response bodies, extracted source map URLs,
     // and fetched/parsed source maps - return the fully-populated bundles directly
     log::debug!(
-        "Browser capture returned {} bundles ({} with source maps)",
+        "Browser capture returned {} bundles ({} with source maps), {} static assets",
         result.bundles.len(),
         result
             .bundles
             .iter()
             .filter(|b| b.source_map.is_some())
-            .count()
+            .count(),
+        result.static_assets.len()
     );
 
-    Ok(result.bundles)
+    Ok(BrowserDiscoveryResult {
+        bundles: result.bundles,
+        html_document: result.html_document,
+        static_assets: result.static_assets,
+        final_url: result.final_url,
+    })
 }

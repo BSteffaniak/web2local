@@ -34,6 +34,21 @@ use crate::output::{
 pub use analyze::AnalysisResult;
 pub use stubs::ExtractedBundleInfo;
 
+/// Internal result from discovery stage.
+struct DiscoveryResult {
+    /// JavaScript and CSS bundles discovered.
+    bundles: Vec<BundleInfo>,
+    /// The captured HTML document content (browser mode only).
+    #[cfg(feature = "browser")]
+    html_document: Option<String>,
+    /// Captured static assets (browser mode only).
+    #[cfg(feature = "browser")]
+    static_assets: Vec<web2local_asset::CapturedAsset>,
+    /// The final URL after any redirects.
+    #[cfg(feature = "browser")]
+    final_url: Option<String>,
+}
+
 /// Statistics collected during the pipeline.
 #[derive(Debug, Clone, Default)]
 pub struct PipelineStats {
@@ -60,6 +75,14 @@ pub struct PipelineStats {
 
     /// Number of stubs generated.
     pub stubs_generated: usize,
+
+    /// Number of static assets captured.
+    #[cfg(feature = "browser")]
+    pub static_assets_captured: usize,
+
+    /// Total bytes of static assets.
+    #[cfg(feature = "browser")]
+    pub static_assets_bytes: u64,
 }
 
 /// Result of running the full pipeline.
@@ -126,14 +149,21 @@ impl Pipeline {
             errors: Vec::new(),
         };
 
-        // Stage 1: Discover bundles
-        let bundles = self.discover_bundles(&mut result).await?;
-        if bundles.is_empty() {
+        // Stage 1: Discover bundles (and static assets in browser mode)
+        let discovery = self.discover_bundles(&mut result).await?;
+        if discovery.bundles.is_empty() {
             return Err(Error::NoBundles);
         }
 
+        // Stage 1b: Write static assets (browser mode only)
+        #[cfg(feature = "browser")]
+        if self.config.use_browser() {
+            self.write_static_assets(&discovery, &mut result)?;
+        }
+
         // Stage 2: Partition bundles into those with and without source maps
-        let (bundles_with_maps, bundles_without_maps): (Vec<_>, Vec<_>) = bundles
+        let (bundles_with_maps, bundles_without_maps): (Vec<_>, Vec<_>) = discovery
+            .bundles
             .iter()
             .cloned()
             .partition(|b| b.source_map_url.is_some() || b.source_map.is_some());
@@ -176,7 +206,7 @@ impl Pipeline {
         let (extracted_files, extracted_bundle_infos) = if source_maps.is_empty() {
             (Vec::new(), Vec::new())
         } else {
-            self.extract_files(&source_maps, &bundles, &mut result)?
+            self.extract_files(&source_maps, &discovery.bundles, &mut result)?
         };
 
         // Stage 6: Analyze dependencies and versions (if enabled and we have files)
@@ -210,7 +240,7 @@ impl Pipeline {
     async fn discover_bundles(
         &self,
         result: &mut PipelineResult,
-    ) -> Result<Vec<BundleInfo>, Error> {
+    ) -> Result<DiscoveryResult, Error> {
         let spinner = if self.config.json_output {
             None
         } else {
@@ -218,23 +248,140 @@ impl Pipeline {
         };
 
         #[cfg(feature = "browser")]
-        let bundles = if self.config.use_browser() {
-            discover::discover_with_browser(&self.config, self.scraper.client(), spinner.as_ref())
-                .await?
+        let discovery = if self.config.use_browser() {
+            let browser_result = discover::discover_with_browser(
+                &self.config,
+                self.scraper.client(),
+                spinner.as_ref(),
+            )
+            .await?;
+
+            DiscoveryResult {
+                bundles: browser_result.bundles,
+                html_document: browser_result.html_document,
+                static_assets: browser_result.static_assets,
+                final_url: Some(browser_result.final_url),
+            }
         } else {
-            self.scraper.scrape_page(&self.config.url).await?
+            let bundles = self.scraper.scrape_page(&self.config.url).await?;
+            DiscoveryResult {
+                bundles,
+                html_document: None,
+                static_assets: Vec::new(),
+                final_url: None,
+            }
         };
 
         #[cfg(not(feature = "browser"))]
-        let bundles = self.scraper.scrape_page(&self.config.url).await?;
+        let discovery = {
+            let bundles = self.scraper.scrape_page(&self.config.url).await?;
+            DiscoveryResult { bundles }
+        };
 
-        result.stats.bundles_found = bundles.len();
+        result.stats.bundles_found = discovery.bundles.len();
 
         if let Some(spinner) = spinner {
-            spinner.finish_with_message(format!("Found {} bundles", bundles.len()));
+            spinner.finish_with_message(format!("Found {} bundles", discovery.bundles.len()));
         }
 
-        Ok(bundles)
+        Ok(discovery)
+    }
+
+    /// Stage 1b: Write static assets and HTML document to disk (browser mode only).
+    #[cfg(feature = "browser")]
+    fn write_static_assets(
+        &self,
+        discovery: &DiscoveryResult,
+        result: &mut PipelineResult,
+    ) -> Result<(), Error> {
+        use web2local_asset::rewrite_html_urls;
+
+        if self.config.dry_run {
+            let asset_count = discovery.static_assets.len();
+            let has_html = discovery.html_document.is_some();
+            if !self.config.json_output && (asset_count > 0 || has_html) {
+                print_info(&format!(
+                    "Would write {} static assets{}",
+                    asset_count,
+                    if has_html { " + index.html" } else { "" }
+                ));
+            }
+            return Ok(());
+        }
+
+        let spinner = if self.config.json_output {
+            None
+        } else {
+            Some(create_spinner("Writing static assets..."))
+        };
+
+        // Create output directory if needed
+        std::fs::create_dir_all(&self.config.output_dir)?;
+
+        let mut assets_written = 0;
+        let mut bytes_written: u64 = 0;
+
+        // Get base URL for URL rewriting
+        let base_url = discovery.final_url.as_deref().unwrap_or(&self.config.url);
+
+        // Write HTML document (with URL rewriting)
+        if let Some(ref html) = discovery.html_document {
+            // Rewrite URLs in the HTML to point to local paths
+            let rewritten_html = rewrite_html_urls(html, base_url);
+
+            let html_path = self.config.output_dir.join("index.html");
+            std::fs::write(&html_path, &rewritten_html)?;
+
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                bytes_written += rewritten_html.len() as u64;
+            }
+
+            log::debug!("Wrote index.html ({} bytes)", rewritten_html.len());
+        }
+
+        // Write static assets
+        for asset in &discovery.static_assets {
+            let asset_path = self.config.output_dir.join(&asset.local_path);
+
+            // Create parent directories
+            if let Some(parent) = asset_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+
+            // Write content
+            if let Some(bytes) = &asset.content_bytes {
+                std::fs::write(&asset_path, bytes.as_slice())?;
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    bytes_written += bytes.len() as u64;
+                }
+            } else if let Some(text) = &asset.content_text {
+                std::fs::write(&asset_path, text.as_bytes())?;
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    bytes_written += text.len() as u64;
+                }
+            }
+
+            assets_written += 1;
+            log::debug!("Wrote {} ({} bytes)", asset.local_path, asset.size);
+        }
+
+        result.stats.static_assets_captured = assets_written;
+        result.stats.static_assets_bytes = bytes_written;
+
+        if let Some(spinner) = spinner {
+            if assets_written > 0 || discovery.html_document.is_some() {
+                spinner.finish_with_message(format!(
+                    "Wrote {assets_written} static assets ({bytes_written} bytes)"
+                ));
+            } else {
+                spinner.finish_with_message("No static assets to write");
+            }
+        }
+
+        Ok(())
     }
 
     /// Stage 3: Save bundles without source maps to `_bundles/`.

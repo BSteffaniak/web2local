@@ -2836,6 +2836,7 @@ dependencies = [
  "switchy",
  "thiserror 2.0.17",
  "url",
+ "web2local_asset",
  "web2local_capture",
  "web2local_dependency",
  "web2local_http",

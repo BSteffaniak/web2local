@@ -39,6 +39,7 @@ switchy = { workspace = true, features = [
 ] }
 thiserror = { workspace = true }
 url = { workspace = true }
+web2local_asset = { workspace = true, optional = true }
 web2local_dependency = { workspace = true }
 web2local_http = { workspace = true }
 web2local_logging = { workspace = true, features = ["pretty_env_logger"] }
@@ -56,7 +57,7 @@ web2local_capture = { workspace = true, optional = true, features = ["browser"] 
 
 [features]
 default = []
-browser = ["web2local_capture"]
+browser = ["web2local_capture", "web2local_asset"]
 browser-vendored = ["browser", "web2local_capture/browser-vendored"]
 fail-on-warnings = [
     "web2local_dependency/fail-on-warnings",

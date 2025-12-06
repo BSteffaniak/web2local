@@ -320,6 +320,11 @@ pub fn url_to_local_path(url: &str, base_url: &str) -> Result<String, Error> {
             path = "/index.html".to_string();
         }
 
+        // Add index.html for directory paths
+        if path.ends_with('/') {
+            path.push_str("index.html");
+        }
+
         // Remove leading slash from path
         let clean_path = path.trim_start_matches('/');
 
@@ -982,6 +987,16 @@ mod tests {
         assert_eq!(
             url_to_local_path("https://fonts.googleapis.com/css", base).unwrap(),
             "_ext/fonts.googleapis.com/css"
+        );
+
+        // Directory paths should get index.html appended
+        assert_eq!(
+            url_to_local_path("https://cdn.other.com/public/", base).unwrap(),
+            "_ext/cdn.other.com/public/index.html"
+        );
+        assert_eq!(
+            url_to_local_path("https://cdn.other.com/", base).unwrap(),
+            "_ext/cdn.other.com/index.html"
         );
     }
 
