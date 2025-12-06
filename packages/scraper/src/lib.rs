@@ -55,6 +55,10 @@ pub struct BundleInfo {
 
     /// The source map content, if it was inline (data URI).
     pub source_map: Option<SourceMap>,
+
+    /// The bundle content (minified JS/CSS).
+    /// Used for saving bundles without source maps as fallback.
+    pub bundle_content: Option<String>,
 }
 
 /// A scraper for discovering bundles and source maps from web pages.
@@ -118,10 +122,10 @@ impl Scraper {
     /// * If source map parsing fails
     pub async fn discover_bundle(&self, url: &str, kind: BundleKind) -> Result<BundleInfo, Error> {
         let response = self.client.fetch(url).await?;
-        let content = &response.body;
+        let content = response.body.clone();
 
         // Try to find sourceMappingURL in the content
-        let source_map_url = find_source_map_url(content);
+        let source_map_url = find_source_map_url(&content);
 
         // If there's a SourceMap header, use that instead
         let source_map_url = source_map_url.or_else(|| {
@@ -151,6 +155,7 @@ impl Scraper {
             kind,
             source_map_url: resolved_url,
             source_map,
+            bundle_content: Some(content),
         })
     }
 
@@ -236,6 +241,49 @@ pub fn url_filename(url: &str) -> Option<String> {
         .map(String::from)
 }
 
+/// Gets a meaningful bundle name from a URL for organizing output.
+///
+/// Examples:
+/// - `/navigation/index-C4LR0b0Z.js` -> `"navigation"`
+/// - `/assets/bundle.js` -> `"assets"`
+/// - `/bundle.js` -> `"bundle"`
+#[must_use]
+pub fn get_bundle_name(bundle_url: &str) -> String {
+    let Ok(parsed) = Url::parse(bundle_url) else {
+        return "bundle".to_string();
+    };
+
+    let path_parts: Vec<_> = parsed
+        .path_segments()
+        .map(|s| s.filter(|seg| !seg.is_empty()).collect())
+        .unwrap_or_default();
+
+    if path_parts.len() > 1 {
+        // Use parent directory name
+        path_parts[path_parts.len() - 2].to_string()
+    } else if let Some(filename) = path_parts.last() {
+        // Fallback: filename without hash and extension
+        // Remove hash suffixes like "-C4LR0b0Z" or "_abc123" before extension
+        let without_ext = filename
+            .strip_suffix(".js")
+            .or_else(|| filename.strip_suffix(".css"))
+            .or_else(|| filename.strip_suffix(".mjs"))
+            .unwrap_or(filename);
+
+        // Try to remove hash suffix (typically 6-12 alphanumeric chars after - or _)
+        if let Some(pos) = without_ext.rfind(['-', '_']) {
+            let suffix = &without_ext[pos + 1..];
+            // Check if suffix looks like a hash (alphanumeric, 6+ chars)
+            if suffix.len() >= 6 && suffix.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return without_ext[..pos].to_string();
+            }
+        }
+        without_ext.to_string()
+    } else {
+        "bundle".to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,5 +349,40 @@ mod tests {
             url_filename("https://example.com/path/"),
             Some("path".to_string())
         );
+    }
+
+    #[test]
+    fn test_get_bundle_name() {
+        // Parent directory name
+        assert_eq!(
+            get_bundle_name("https://example.com/navigation/index-C4LR0b0Z.js"),
+            "navigation"
+        );
+        assert_eq!(
+            get_bundle_name("https://example.com/assets/bundle.js"),
+            "assets"
+        );
+
+        // Single file - strip hash and extension
+        assert_eq!(
+            get_bundle_name("https://example.com/bundle-abc123.js"),
+            "bundle"
+        );
+        assert_eq!(
+            get_bundle_name("https://example.com/app_1a2b3c4d.js"),
+            "app"
+        );
+
+        // No hash to strip
+        assert_eq!(get_bundle_name("https://example.com/main.js"), "main");
+
+        // CSS files
+        assert_eq!(
+            get_bundle_name("https://example.com/styles/main-xyz789.css"),
+            "styles"
+        );
+
+        // Fallback for edge cases
+        assert_eq!(get_bundle_name("not-a-url"), "bundle");
     }
 }

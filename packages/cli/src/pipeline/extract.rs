@@ -2,7 +2,7 @@
 
 use indicatif::ProgressBar;
 use web2local_reconstructor::{Reconstructor, ReconstructorConfig};
-use web2local_scraper::BundleInfo;
+use web2local_scraper::{BundleInfo, get_bundle_name};
 use web2local_sourcemap::{ExtractedFile, SourceMap};
 
 use crate::config::ExtractConfig;
@@ -26,6 +26,8 @@ pub struct ExtractionResult {
 
 /// Extracts all files from the source maps and writes them to disk.
 ///
+/// Files are written to per-bundle directories: `<output>/<bundle-name>/`
+///
 /// # Errors
 ///
 /// Returns an error if file writing fails.
@@ -39,26 +41,10 @@ pub fn extract_all(
     let mut total_written = 0usize;
     let mut total_skipped = 0usize;
 
-    // Only create reconstructor if not a dry run
-    let mut reconstructor = if config.dry_run {
-        None
-    } else {
-        Some(Reconstructor::new(ReconstructorConfig {
-            output_dir: config.output_dir.clone(),
-            skip_unchanged: true,
-            generate_manifest: config.generate_manifest,
-            ..Default::default()
-        }))
-    };
-
-    if let Some(ref mut recon) = reconstructor {
-        recon.set_source_url(config.url.clone());
-    }
-
     for (bundle, source_map) in source_maps {
+        let bundle_name = get_bundle_name(&bundle.url);
+
         if let Some(pb) = progress {
-            let bundle_name = web2local_scraper::url_filename(&bundle.url)
-                .unwrap_or_else(|| "unknown".to_string());
             pb.set_message(format!("Processing {bundle_name}"));
         }
 
@@ -67,8 +53,20 @@ pub fn extract_all(
         all_files.extend(files.clone());
 
         // Write files to disk (unless dry run)
-        if let Some(ref mut recon) = reconstructor {
-            let stats = recon.reconstruct_with_bundle(&files, Some(&bundle.url))?;
+        if !config.dry_run {
+            // Create a reconstructor for this bundle's output directory
+            let bundle_output_dir = config.output_dir.join(&bundle_name);
+
+            let mut reconstructor = Reconstructor::new(ReconstructorConfig {
+                output_dir: bundle_output_dir,
+                skip_unchanged: true,
+                generate_manifest: config.generate_manifest,
+                ..Default::default()
+            });
+
+            reconstructor.set_source_url(config.url.clone());
+
+            let stats = reconstructor.reconstruct_with_bundle(&files, Some(&bundle.url))?;
             total_written += stats.files_written;
             total_skipped += stats.files_skipped;
         }

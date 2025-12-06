@@ -64,7 +64,7 @@ pub enum Error {
     #[error("No JavaScript or CSS bundles found on the page")]
     NoBundles,
 
-    /// No source maps found.
+    /// No source maps found (used internally, not as a fatal error).
     #[error("No source maps found in any bundles")]
     NoSourceMaps,
 }
@@ -73,6 +73,6 @@ impl Error {
     /// Returns `true` if this error should be treated as a warning rather than fatal.
     #[must_use]
     pub const fn is_warning(&self) -> bool {
-        matches!(self, Self::NoBundles | Self::NoSourceMaps)
+        matches!(self, Self::NoBundles)
     }
 }

@@ -85,6 +85,13 @@ pub struct ExtractArgs {
     /// Timeout in seconds for HTTP requests and page loads
     #[arg(long, default_value = "60")]
     pub timeout: u64,
+
+    /// Additionally save minified bundles that have source maps.
+    ///
+    /// By default, only bundles WITHOUT source maps are saved to `_bundles/`.
+    /// With this flag, ALL bundles are saved (useful for debugging or archival).
+    #[arg(long)]
+    pub save_bundles: bool,
 }
 
 /// Resolved configuration after processing CLI arguments.
@@ -129,6 +136,10 @@ pub struct ExtractConfig {
 
     /// Timeout for HTTP requests and page loads.
     pub timeout: Duration,
+
+    /// Whether to save all bundles (including those with source maps).
+    /// By default, only bundles without source maps are saved.
+    pub save_all_bundles: bool,
 
     /// Browser mode settings.
     #[cfg(feature = "browser")]
@@ -183,6 +194,7 @@ impl ExtractConfig {
             generate_configs: !args.no_configs,
             generate_manifest: !args.no_manifest,
             timeout: Duration::from_secs(args.timeout),
+            save_all_bundles: args.save_bundles,
             #[cfg(feature = "browser")]
             browser: if args.browser {
                 Some(BrowserConfig {

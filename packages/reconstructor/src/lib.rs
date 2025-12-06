@@ -366,6 +366,145 @@ fn compute_hash(content: &str) -> String {
     })
 }
 
+/// Type of bundle (JavaScript or CSS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BundleType {
+    /// JavaScript bundle.
+    Script,
+    /// CSS stylesheet.
+    Stylesheet,
+}
+
+/// Information about a saved minified bundle.
+#[derive(Debug, Clone)]
+pub struct SavedBundle {
+    /// Original URL of the bundle.
+    pub url: String,
+    /// Type of bundle.
+    pub bundle_type: BundleType,
+    /// Local path where the bundle was saved (relative to output dir).
+    pub local_path: PathBuf,
+    /// Size in bytes.
+    pub size: u64,
+}
+
+/// Result of saving minified bundles.
+#[derive(Debug, Clone, Default)]
+pub struct SaveBundlesResult {
+    /// Bundles that were saved.
+    pub saved: Vec<SavedBundle>,
+    /// Errors encountered while saving.
+    pub errors: Vec<String>,
+    /// Total bytes written.
+    pub bytes_written: u64,
+}
+
+/// Saves minified bundles to the `_bundles/` directory.
+///
+/// Bundles are organized by their URL path structure:
+/// - `https://example.com/navigation/index-xxx.js` -> `_bundles/navigation/index-xxx.js`
+/// - `https://example.com/bundle.js` -> `_bundles/bundle.js`
+///
+/// # Arguments
+///
+/// * `bundles` - List of (url, `bundle_type`, content) tuples
+/// * `output_dir` - Base output directory (e.g., `output/example.com`)
+///
+/// # Errors
+///
+/// Returns an error if directory creation fails critically.
+pub fn save_bundles(
+    bundles: &[(String, BundleType, String)],
+    output_dir: &Path,
+) -> Result<SaveBundlesResult, Error> {
+    let mut result = SaveBundlesResult::default();
+    let bundles_dir = output_dir.join("_bundles");
+
+    for (url, bundle_type, content) in bundles {
+        match save_single_bundle(url, *bundle_type, content, &bundles_dir) {
+            Ok(saved) => {
+                result.bytes_written += saved.size;
+                result.saved.push(saved);
+            }
+            Err(e) => {
+                result.errors.push(format!("Failed to save {url}: {e}"));
+            }
+        }
+    }
+
+    Ok(result)
+}
+
+/// Saves a single bundle to disk.
+fn save_single_bundle(
+    url: &str,
+    bundle_type: BundleType,
+    content: &str,
+    bundles_dir: &Path,
+) -> Result<SavedBundle, Error> {
+    // Parse URL to extract path
+    let parsed = url::Url::parse(url).map_err(|e| Error::InvalidPath(e.to_string()))?;
+
+    // Get path parts and construct local path
+    let path_parts: Vec<_> = parsed
+        .path_segments()
+        .map(|s| s.filter(|seg| !seg.is_empty()).collect())
+        .unwrap_or_default();
+
+    let (sub_dir, filename) = if path_parts.is_empty() {
+        (PathBuf::new(), "bundle.js".to_string())
+    } else {
+        let filename = (*path_parts.last().unwrap()).to_string();
+        let sub_path: PathBuf = path_parts[..path_parts.len() - 1].iter().collect();
+        (sub_path, filename)
+    };
+
+    let local_path = if sub_dir.as_os_str().is_empty() {
+        bundles_dir.join(&filename)
+    } else {
+        bundles_dir.join(&sub_dir).join(&filename)
+    };
+
+    // Check if file already exists with same content
+    if local_path.exists()
+        && let Ok(existing) = switchy::fs::sync::read_to_string(&local_path)
+        && compute_hash(&existing) == compute_hash(content)
+    {
+        // File unchanged, still report as saved
+        let relative_path = local_path
+            .strip_prefix(bundles_dir.parent().unwrap_or(bundles_dir))
+            .unwrap_or(&local_path)
+            .to_path_buf();
+        return Ok(SavedBundle {
+            url: url.to_string(),
+            bundle_type,
+            local_path: relative_path,
+            size: content.len() as u64,
+        });
+    }
+
+    // Create parent directories
+    if let Some(parent) = local_path.parent() {
+        switchy::fs::sync::create_dir_all(parent)?;
+    }
+
+    // Write the file
+    switchy::fs::sync::write(&local_path, content)?;
+
+    // Return relative path from output_dir
+    let relative_path = local_path
+        .strip_prefix(bundles_dir.parent().unwrap_or(bundles_dir))
+        .unwrap_or(&local_path)
+        .to_path_buf();
+
+    Ok(SavedBundle {
+        url: url.to_string(),
+        bundle_type,
+        local_path: relative_path,
+        size: content.len() as u64,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

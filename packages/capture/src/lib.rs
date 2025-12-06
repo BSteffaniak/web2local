@@ -897,7 +897,8 @@ pub mod browser {
             .collect();
 
         // Build bundle data: extract source map URLs from headers and content
-        let mut bundle_data: Vec<(String, BundleKind, Option<String>)> = Vec::new();
+        // Also capture the bundle content for saving bundles without source maps
+        let mut bundle_data: Vec<(String, BundleKind, Option<String>, Option<String>)> = Vec::new();
 
         for req in &requests {
             if !matches!(
@@ -933,7 +934,8 @@ pub mod browser {
                 }
             });
 
-            bundle_data.push((req.url.clone(), kind, resolved_url));
+            // Include the bundle content for saving
+            bundle_data.push((req.url.clone(), kind, resolved_url, req.body.clone()));
         }
 
         // Fetch and parse source maps
@@ -942,7 +944,9 @@ pub mod browser {
         let total_maps = bundle_data.len();
         log::debug!("Processing {total_maps} bundles for source maps...");
 
-        for (i, (bundle_url, kind, source_map_url)) in bundle_data.into_iter().enumerate() {
+        for (i, (bundle_url, kind, source_map_url, bundle_content)) in
+            bundle_data.into_iter().enumerate()
+        {
             let _ = progress_tx.send(CaptureProgress::FetchingSourceMaps {
                 completed: i,
                 total: total_maps,
@@ -987,6 +991,7 @@ pub mod browser {
                 kind,
                 source_map_url: resolved_url,
                 source_map,
+                bundle_content,
             });
         }
 

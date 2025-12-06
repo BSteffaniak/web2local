@@ -2888,6 +2888,7 @@ dependencies = [
  "sha2",
  "switchy",
  "thiserror 2.0.17",
+ "url",
  "web2local_sourcemap",
 ]
 

@@ -2,11 +2,14 @@
 //!
 //! The pipeline coordinates all stages of source map extraction:
 //! 1. Discover bundles from the page
-//! 2. Fetch source maps
-//! 3. Extract source files
-//! 4. Analyze dependencies and detect versions
-//! 5. Generate stubs for missing modules
-//! 6. Generate config files
+//! 2. Partition bundles (with/without source maps)
+//! 3. Save bundles without source maps to `_bundles/`
+//! 4. Fetch source maps for bundles that have them
+//! 5. Extract source files (per-bundle directories)
+//! 6. Analyze dependencies and detect versions
+//! 7. Generate stubs for missing modules
+//! 8. Generate bundle stub entry point
+//! 9. Generate config files
 
 mod analyze;
 mod discover;
@@ -18,7 +21,8 @@ mod stubs;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use web2local_scraper::{BundleInfo, Scraper};
+use web2local_reconstructor::{BundleType, SavedBundle, save_bundles};
+use web2local_scraper::{BundleInfo, BundleKind, Scraper, get_bundle_name};
 use web2local_sourcemap::{ExtractedFile, SourceMap};
 
 use crate::config::ExtractConfig;
@@ -28,6 +32,7 @@ use crate::output::{
 };
 
 pub use analyze::AnalysisResult;
+pub use stubs::ExtractedBundleInfo;
 
 /// Statistics collected during the pipeline.
 #[derive(Debug, Clone, Default)]
@@ -37,6 +42,12 @@ pub struct PipelineStats {
 
     /// Number of bundles with source maps.
     pub bundles_with_maps: usize,
+
+    /// Number of bundles saved to `_bundles/` (without source maps).
+    pub bundles_saved: usize,
+
+    /// Total bytes of saved bundles.
+    pub bundles_saved_bytes: u64,
 
     /// Total source files found.
     pub source_files: usize,
@@ -103,6 +114,7 @@ impl Pipeline {
     /// # Errors
     ///
     /// Returns an error if any critical stage fails.
+    #[allow(clippy::too_many_lines)]
     pub async fn run(&self) -> Result<PipelineResult, Error> {
         let mut result = PipelineResult {
             source_url: self.config.url.clone(),
@@ -120,34 +132,75 @@ impl Pipeline {
             return Err(Error::NoBundles);
         }
 
-        // Stage 2: Fetch source maps
-        let source_maps = self.fetch_source_maps(&bundles, &mut result).await;
-        if source_maps.is_empty() {
-            return Err(Error::NoSourceMaps);
+        // Stage 2: Partition bundles into those with and without source maps
+        let (bundles_with_maps, bundles_without_maps): (Vec<_>, Vec<_>) = bundles
+            .iter()
+            .cloned()
+            .partition(|b| b.source_map_url.is_some() || b.source_map.is_some());
+
+        result.stats.bundles_with_maps = bundles_with_maps.len();
+
+        // Stage 3: Save bundles WITHOUT source maps to _bundles/ (always)
+        // Also save bundles WITH source maps if --save-bundles flag is set
+        let saved_bundles = self.save_minified_bundles(
+            &bundles_without_maps,
+            if self.config.save_all_bundles {
+                Some(&bundles_with_maps)
+            } else {
+                None
+            },
+            &mut result,
+        )?;
+
+        // Stage 4: Fetch source maps for bundles that have them
+        let source_maps = if bundles_with_maps.is_empty() {
+            Vec::new()
+        } else {
+            self.fetch_source_maps(&bundles_with_maps, &mut result)
+                .await
+        };
+
+        // Check if we have anything to output
+        if source_maps.is_empty() && saved_bundles.is_empty() {
+            return Err(Error::NoBundles);
         }
 
-        // Stage 3: Extract files
-        let extracted_files = self.extract_files(&source_maps, &bundles, &mut result)?;
+        // If no source maps but we saved bundles, that's just a warning
+        if source_maps.is_empty() && !saved_bundles.is_empty() {
+            result
+                .warnings
+                .push("No source maps found - saved minified bundles as fallback".to_string());
+        }
 
-        // Stage 4: Analyze dependencies and versions (if enabled)
-        let analysis = if self.config.analyze {
+        // Stage 5: Extract files from source maps (per-bundle directories)
+        let (extracted_files, extracted_bundle_infos) = if source_maps.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            self.extract_files(&source_maps, &bundles, &mut result)?
+        };
+
+        // Stage 6: Analyze dependencies and versions (if enabled and we have files)
+        let analysis = if self.config.analyze && !extracted_files.is_empty() {
             Some(self.analyze_files(&extracted_files, &mut result))
         } else {
             None
         };
 
-        // Stage 5: Generate stubs (if enabled)
+        // Stage 7: Generate module stubs (if enabled)
         if self.config.generate_stubs
             && let Some(ref analysis) = analysis
         {
-            self.generate_stubs(analysis, &mut result)?;
+            self.generate_module_stubs(analysis, &mut result)?;
         }
 
-        // Stage 6: Generate config files (if enabled)
-        if self.config.generate_configs
-            && let Some(ref analysis) = analysis
-        {
-            self.generate_configs(analysis, &mut result)?;
+        // Stage 8: Generate bundle stub entry point (if we have saved bundles or extracted bundles)
+        if !saved_bundles.is_empty() || !extracted_bundle_infos.is_empty() {
+            self.generate_bundle_stubs(&saved_bundles, &extracted_bundle_infos, &mut result);
+        }
+
+        // Stage 9: Generate config files (if enabled)
+        if self.config.generate_configs {
+            self.generate_configs(analysis.as_ref(), &mut result)?;
         }
 
         Ok(result)
@@ -184,25 +237,96 @@ impl Pipeline {
         Ok(bundles)
     }
 
-    /// Stage 2: Fetch source maps for all bundles.
+    /// Stage 3: Save bundles without source maps to `_bundles/`.
+    ///
+    /// Optionally also saves bundles with source maps if `--save-bundles` is set.
+    fn save_minified_bundles(
+        &self,
+        bundles_without_maps: &[BundleInfo],
+        bundles_with_maps: Option<&[BundleInfo]>,
+        result: &mut PipelineResult,
+    ) -> Result<Vec<SavedBundle>, Error> {
+        // Collect all bundles to save
+        let mut bundles_to_save: Vec<(String, BundleType, String)> = Vec::new();
+
+        for bundle in bundles_without_maps {
+            if let Some(ref content) = bundle.bundle_content {
+                let bundle_type = match bundle.kind {
+                    BundleKind::JavaScript => BundleType::Script,
+                    BundleKind::Css => BundleType::Stylesheet,
+                };
+                bundles_to_save.push((bundle.url.clone(), bundle_type, content.clone()));
+            }
+        }
+
+        // Also save bundles with maps if flag is set
+        if let Some(with_maps) = bundles_with_maps {
+            for bundle in with_maps {
+                if let Some(ref content) = bundle.bundle_content {
+                    let bundle_type = match bundle.kind {
+                        BundleKind::JavaScript => BundleType::Script,
+                        BundleKind::Css => BundleType::Stylesheet,
+                    };
+                    bundles_to_save.push((bundle.url.clone(), bundle_type, content.clone()));
+                }
+            }
+        }
+
+        if bundles_to_save.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        if self.config.dry_run {
+            // In dry run, just report what would be saved
+            if !self.config.json_output {
+                print_info(&format!(
+                    "Would save {} bundles to _bundles/",
+                    bundles_to_save.len()
+                ));
+            }
+            return Ok(Vec::new());
+        }
+
+        let spinner = if self.config.json_output {
+            None
+        } else {
+            Some(create_spinner("Saving minified bundles..."))
+        };
+
+        let save_result = save_bundles(&bundles_to_save, &self.config.output_dir)?;
+
+        result.stats.bundles_saved = save_result.saved.len();
+        result.stats.bundles_saved_bytes = save_result.bytes_written;
+
+        for error in &save_result.errors {
+            result.errors.push(error.clone());
+        }
+
+        if let Some(spinner) = spinner {
+            if save_result.saved.is_empty() {
+                spinner.finish_with_message("No bundles to save");
+            } else {
+                spinner.finish_with_message(format!(
+                    "Saved {} bundles to _bundles/ ({} bytes)",
+                    save_result.saved.len(),
+                    save_result.bytes_written
+                ));
+            }
+        }
+
+        Ok(save_result.saved)
+    }
+
+    /// Stage 4: Fetch source maps for bundles that have them.
     ///
     /// In browser mode, source maps are already fetched during capture,
     /// so this stage just extracts them from the bundles.
     #[allow(clippy::unused_async)]
     async fn fetch_source_maps(
         &self,
-        bundles: &[BundleInfo],
+        bundles_with_maps: &[BundleInfo],
         result: &mut PipelineResult,
     ) -> Vec<(BundleInfo, SourceMap)> {
-        // Filter to bundles that have source maps
-        let bundles_with_maps: Vec<_> = bundles
-            .iter()
-            .filter(|b| b.source_map_url.is_some() || b.source_map.is_some())
-            .cloned()
-            .collect();
-
-        result.stats.bundles_with_maps = bundles_with_maps.len();
-
         if bundles_with_maps.is_empty() {
             if !self.config.json_output {
                 print_warning("No source maps found in any bundles");
@@ -224,7 +348,7 @@ impl Pipeline {
         if self.config.use_browser() {
             for bundle in bundles_with_maps {
                 if let Some(map) = bundle.source_map.clone() {
-                    source_maps.push((bundle, map));
+                    source_maps.push((bundle.clone(), map));
                 }
             }
             return source_maps;
@@ -232,9 +356,9 @@ impl Pipeline {
 
         // In scraper mode, fetch source maps
         for bundle in bundles_with_maps {
-            match fetch::fetch_source_map(&self.scraper, &bundle).await {
+            match fetch::fetch_source_map(&self.scraper, bundle).await {
                 Ok(map) => {
-                    source_maps.push((bundle, map));
+                    source_maps.push((bundle.clone(), map));
                 }
                 Err(e) => {
                     let msg = format!("Failed to fetch source map for {}: {e}", bundle.url);
@@ -249,13 +373,13 @@ impl Pipeline {
         source_maps
     }
 
-    /// Stage 3: Extract files from source maps.
+    /// Stage 5: Extract files from source maps (per-bundle directories).
     fn extract_files(
         &self,
         source_maps: &[(BundleInfo, SourceMap)],
         bundles: &[BundleInfo],
         result: &mut PipelineResult,
-    ) -> Result<Vec<ExtractedFile>, Error> {
+    ) -> Result<(Vec<ExtractedFile>, Vec<ExtractedBundleInfo>), Error> {
         let progress = if self.config.json_output {
             None
         } else {
@@ -285,7 +409,19 @@ impl Pipeline {
             ));
         }
 
-        Ok(extraction_result.files)
+        // Build ExtractedBundleInfo for each bundle
+        let extracted_bundle_infos: Vec<ExtractedBundleInfo> = source_maps
+            .iter()
+            .map(|(bundle, _)| {
+                let bundle_name = get_bundle_name(&bundle.url);
+                ExtractedBundleInfo {
+                    bundle_name,
+                    entry_point: None, // Will be detected by stubs generation
+                }
+            })
+            .collect();
+
+        Ok((extraction_result.files, extracted_bundle_infos))
     }
 
     /// Stage 4: Analyze dependencies and detect versions.
@@ -318,8 +454,8 @@ impl Pipeline {
         analysis
     }
 
-    /// Stage 5: Generate stubs for missing modules.
-    fn generate_stubs(
+    /// Stage 7: Generate stubs for missing modules.
+    fn generate_module_stubs(
         &self,
         analysis: &AnalysisResult,
         result: &mut PipelineResult,
@@ -331,10 +467,10 @@ impl Pipeline {
         let spinner = if self.config.json_output {
             None
         } else {
-            Some(create_spinner("Generating stubs..."))
+            Some(create_spinner("Generating module stubs..."))
         };
 
-        let stub_result = stubs::generate_stubs(analysis, &self.config)?;
+        let stub_result = stubs::generate_module_stubs(analysis, &self.config)?;
         result.stats.stubs_generated = stub_result.stubs_written;
 
         if let Some(spinner) = spinner {
@@ -349,10 +485,46 @@ impl Pipeline {
         Ok(())
     }
 
-    /// Stage 6: Generate config files.
+    /// Stage 8: Generate bundle stub entry point.
+    fn generate_bundle_stubs(
+        &self,
+        saved_bundles: &[SavedBundle],
+        extracted_bundles: &[ExtractedBundleInfo],
+        result: &mut PipelineResult,
+    ) {
+        if self.config.dry_run {
+            return;
+        }
+
+        let spinner = if self.config.json_output {
+            None
+        } else {
+            Some(create_spinner("Generating entry point..."))
+        };
+
+        let stub_result =
+            stubs::generate_bundle_stubs(saved_bundles, extracted_bundles, &self.config);
+
+        if let Some(spinner) = spinner {
+            if stub_result.stubs_generated > 0 {
+                spinner.finish_with_message(format!(
+                    "Generated entry point: {}",
+                    stub_result.entry_point_path.display()
+                ));
+            } else {
+                spinner.finish_with_message("No entry point needed");
+            }
+        }
+
+        for error in stub_result.errors {
+            result.errors.push(error);
+        }
+    }
+
+    /// Stage 9: Generate config files.
     fn generate_configs(
         &self,
-        analysis: &AnalysisResult,
+        analysis: Option<&AnalysisResult>,
         result: &mut PipelineResult,
     ) -> Result<(), Error> {
         if self.config.dry_run {

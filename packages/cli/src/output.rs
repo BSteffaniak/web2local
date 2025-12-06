@@ -51,6 +51,12 @@ pub struct JsonStats {
     /// Number of bundles with source maps.
     pub bundles_with_maps: usize,
 
+    /// Number of bundles saved to `_bundles/`.
+    pub bundles_saved: usize,
+
+    /// Total bytes of saved bundles.
+    pub bundles_saved_bytes: u64,
+
     /// Total source files extracted.
     pub source_files: usize,
 
@@ -124,6 +130,21 @@ pub fn print_error(message: &str) {
     eprintln!("{} {}", "error".red().bold(), message);
 }
 
+/// Formats bytes into a human-readable string.
+#[allow(clippy::cast_precision_loss)]
+fn format_bytes(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = KB * 1024;
+
+    if bytes >= MB {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    } else if bytes >= KB {
+        format!("{:.1} KB", bytes as f64 / KB as f64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// Prints the final summary.
 pub fn print_summary(result: &PipelineResult, duration: Duration) {
     println!();
@@ -138,16 +159,28 @@ pub fn print_summary(result: &PipelineResult, duration: Duration) {
         "-".cyan(),
         result.stats.bundles_with_maps
     );
-    println!(
-        "  {} Source files found: {}",
-        "-".cyan(),
-        result.stats.source_files
-    );
-    println!(
-        "  {} Files written: {}",
-        "-".cyan(),
-        result.stats.files_written.to_string().green()
-    );
+
+    if result.stats.bundles_saved > 0 {
+        println!(
+            "  {} Bundles saved: {} ({})",
+            "-".cyan(),
+            result.stats.bundles_saved.to_string().yellow(),
+            format_bytes(result.stats.bundles_saved_bytes)
+        );
+    }
+
+    if result.stats.source_files > 0 {
+        println!(
+            "  {} Source files found: {}",
+            "-".cyan(),
+            result.stats.source_files
+        );
+        println!(
+            "  {} Files written: {}",
+            "-".cyan(),
+            result.stats.files_written.to_string().green()
+        );
+    }
 
     if result.stats.files_skipped > 0 {
         println!(
@@ -221,6 +254,8 @@ pub fn output_json(result: &PipelineResult, duration: Duration) -> Result<(), se
         stats: JsonStats {
             bundles_found: result.stats.bundles_found,
             bundles_with_maps: result.stats.bundles_with_maps,
+            bundles_saved: result.stats.bundles_saved,
+            bundles_saved_bytes: result.stats.bundles_saved_bytes,
             source_files: result.stats.source_files,
             files_written: result.stats.files_written,
             files_skipped: result.stats.files_skipped,
