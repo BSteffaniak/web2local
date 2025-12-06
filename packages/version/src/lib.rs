@@ -187,8 +187,13 @@ impl VersionDetector {
         }
 
         // Then check banner comments (first 2000 chars only for performance)
+        // Use is_char_boundary to avoid panicking on multi-byte UTF-8 characters
         let banner_region = if content.len() > 2000 {
-            &content[..2000]
+            let mut end = 2000;
+            while end > 0 && !content.is_char_boundary(end) {
+                end -= 1;
+            }
+            &content[..end]
         } else {
             content
         };
