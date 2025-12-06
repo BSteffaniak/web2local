@@ -149,8 +149,12 @@ pub fn analyze_dependencies(files: &[ExtractedFile]) -> DependencyAnalysis {
         }
 
         // Track internal paths for workspace package detection
+        // Skip paths inside node_modules - those are vendored dependencies
         if let Some(parent) = path.parent() {
-            internal_paths.insert(parent.to_string_lossy().to_string());
+            let parent_str = parent.to_string_lossy().to_string();
+            if !is_in_node_modules(&parent_str) {
+                internal_paths.insert(parent_str);
+            }
         }
     }
 
@@ -433,6 +437,16 @@ pub fn to_json_string(value: &serde_json::Value) -> Result<String, Error> {
     serde_json::to_string_pretty(value).map_err(Error::from)
 }
 
+/// Checks if a path contains a `node_modules` directory component.
+///
+/// This properly handles path separators on all platforms by using
+/// `Path::components()` to check for exact segment matches.
+fn is_in_node_modules(path: &str) -> bool {
+    Path::new(path)
+        .components()
+        .any(|c| c.as_os_str() == "node_modules")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,5 +582,22 @@ mod tests {
 
         // Dynamic import of external package should be detected
         assert!(analysis.external_packages.contains_key("lodash"));
+    }
+
+    #[test]
+    fn test_is_in_node_modules() {
+        // Should return true for paths inside node_modules
+        assert!(is_in_node_modules("navigation/node_modules/axios/lib"));
+        assert!(is_in_node_modules("node_modules/react/index.js"));
+        assert!(is_in_node_modules("foo/node_modules/bar/node_modules/baz"));
+
+        // Should return false for paths that just contain the string as a substring
+        assert!(!is_in_node_modules("src/not_node_modules/foo"));
+        assert!(!is_in_node_modules("my_node_modules_backup/foo"));
+        assert!(!is_in_node_modules("node_modules_test/foo"));
+
+        // Should return false for normal source paths
+        assert!(!is_in_node_modules("src/components/Button.tsx"));
+        assert!(!is_in_node_modules("shared-ui/src/index.ts"));
     }
 }
