@@ -393,7 +393,10 @@ impl Pipeline {
             bytes_written,
         );
         let manifest_path = server_dir.join("manifest.json");
-        std::fs::write(&manifest_path, manifest.to_json())?;
+        let manifest_json = manifest
+            .to_json()
+            .map_err(|e| Error::Io(std::io::Error::other(e)))?;
+        std::fs::write(&manifest_path, manifest_json)?;
         log::debug!("Wrote _server/manifest.json");
 
         // Generate clean root index.html for Vite development

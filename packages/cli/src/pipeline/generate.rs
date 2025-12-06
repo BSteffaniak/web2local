@@ -331,14 +331,55 @@ fn escape_html(s: &str) -> String {
 
 /// Manifest for the `_server` directory.
 #[cfg(feature = "browser")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ServerManifest {
     /// The name/hostname of the captured site.
     pub name: String,
     /// The source URL that was captured.
     pub source_url: String,
-    /// When the capture occurred.
+    /// When the capture occurred (ISO 8601 format).
     pub captured_at: String,
+    /// Server configuration.
+    pub server: ServerConfig,
+    /// Route configuration.
+    pub routes: Routes,
+    /// Static asset configuration.
+    #[serde(rename = "static")]
+    pub static_config: StaticConfig,
+}
+
+/// Server configuration for the manifest.
+#[cfg(feature = "browser")]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerConfig {
+    /// Default port for the mock server.
+    pub default_port: u16,
+    /// Whether CORS is enabled.
+    pub cors: bool,
+}
+
+/// Route configuration for the manifest.
+#[cfg(feature = "browser")]
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Routes {
+    /// API route prefix.
+    pub api: String,
+    /// Static file route prefix.
+    #[serde(rename = "static")]
+    pub static_route: String,
+}
+
+/// Static asset configuration for the manifest.
+#[cfg(feature = "browser")]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaticConfig {
+    /// Whether static serving is enabled.
+    pub enabled: bool,
+    /// Entry point HTML file.
+    pub entrypoint: String,
     /// Number of static assets captured.
     pub asset_count: usize,
     /// Total bytes of static assets.
@@ -353,121 +394,30 @@ impl ServerManifest {
         Self {
             name,
             source_url,
-            captured_at: format_timestamp(switchy::time::now()),
-            asset_count,
-            asset_bytes,
+            captured_at: chrono::Utc::now().to_rfc3339(),
+            server: ServerConfig {
+                default_port: 3000,
+                cors: true,
+            },
+            routes: Routes {
+                api: "/api".to_string(),
+                static_route: "/".to_string(),
+            },
+            static_config: StaticConfig {
+                enabled: true,
+                entrypoint: "index.html".to_string(),
+                asset_count,
+                asset_bytes,
+            },
         }
     }
 
-    /// Serializes the manifest to JSON.
-    #[must_use]
-    pub fn to_json(&self) -> String {
-        format!(
-            r#"{{
-  "name": "{}",
-  "sourceUrl": "{}",
-  "capturedAt": "{}",
-  "server": {{
-    "defaultPort": 3000,
-    "cors": true
-  }},
-  "routes": {{
-    "api": "/api",
-    "static": "/"
-  }},
-  "static": {{
-    "enabled": true,
-    "entrypoint": "index.html",
-    "assetCount": {},
-    "assetBytes": {}
-  }}
-}}
-"#,
-            escape_json(&self.name),
-            escape_json(&self.source_url),
-            self.captured_at,
-            self.asset_count,
-            self.asset_bytes
-        )
+    /// Serializes the manifest to pretty JSON.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serialization fails.
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
     }
-}
-
-/// Formats a `SystemTime` as an ISO 8601 timestamp.
-#[cfg(feature = "browser")]
-fn format_timestamp(time: std::time::SystemTime) -> String {
-    use std::time::UNIX_EPOCH;
-
-    let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let secs = duration.as_secs();
-
-    // Calculate date components
-    // Days since Unix epoch
-    let days = secs / 86400;
-    let remaining_secs = secs % 86400;
-
-    // Time components
-    let hours = remaining_secs / 3600;
-    let minutes = (remaining_secs % 3600) / 60;
-    let seconds = remaining_secs % 60;
-
-    // Calculate year, month, day from days since epoch
-    // This is a simplified calculation that handles leap years
-    let (year, month, day) = days_to_ymd(days);
-
-    format!("{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}Z")
-}
-
-/// Converts days since Unix epoch to (year, month, day).
-#[cfg(feature = "browser")]
-fn days_to_ymd(days: u64) -> (u64, u64, u64) {
-    // Start from 1970-01-01
-    let mut remaining_days = days;
-    let mut year = 1970u64;
-
-    loop {
-        let days_in_year = if is_leap_year(year) { 366 } else { 365 };
-        if remaining_days < days_in_year {
-            break;
-        }
-        remaining_days -= days_in_year;
-        year += 1;
-    }
-
-    // Find month and day
-    let is_leap = is_leap_year(year);
-    let days_in_months: [u64; 12] = if is_leap {
-        [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    } else {
-        [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    };
-
-    let mut month = 1u64;
-    for days_in_month in days_in_months {
-        if remaining_days < days_in_month {
-            break;
-        }
-        remaining_days -= days_in_month;
-        month += 1;
-    }
-
-    let day = remaining_days + 1; // Days are 1-indexed
-
-    (year, month, day)
-}
-
-/// Returns true if the year is a leap year.
-#[cfg(feature = "browser")]
-#[allow(clippy::manual_is_multiple_of)] // modulo is required for const fn
-const fn is_leap_year(year: u64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
-}
-
-/// Escapes JSON string special characters.
-#[cfg(feature = "browser")]
-fn escape_json(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t")
 }

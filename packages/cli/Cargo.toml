@@ -15,6 +15,7 @@ name = "web2local"
 path = "src/main.rs"
 
 [dependencies]
+chrono = { workspace = true, optional = true }
 clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
 colored = { workspace = true }
 dialoguer = { workspace = true }
@@ -57,7 +58,7 @@ web2local_capture = { workspace = true, optional = true, features = ["browser"] 
 
 [features]
 default = []
-browser = ["web2local_capture", "web2local_asset"]
+browser = ["web2local_capture", "web2local_asset", "chrono"]
 browser-vendored = ["browser", "web2local_capture/browser-vendored"]
 fail-on-warnings = [
     "web2local_dependency/fail-on-warnings",
