@@ -288,6 +288,12 @@ impl Pipeline {
     }
 
     /// Stage 1b: Write static assets and HTML document to disk (browser mode only).
+    ///
+    /// Creates the following structure:
+    /// - `_server/static/` - Contains all static assets and captured HTML
+    /// - `_server/static/index.html` - Full captured HTML with rewritten URLs
+    /// - `_server/manifest.json` - Capture metadata
+    /// - `index.html` (root) - Clean HTML for Vite development
     #[cfg(feature = "browser")]
     fn write_static_assets(
         &self,
@@ -295,6 +301,8 @@ impl Pipeline {
         result: &mut PipelineResult,
     ) -> Result<(), Error> {
         use web2local_asset::rewrite_html_urls;
+
+        use crate::pipeline::generate::{ServerManifest, generate_clean_html};
 
         if self.config.dry_run {
             let asset_count = discovery.static_assets.len();
@@ -315,8 +323,10 @@ impl Pipeline {
             Some(create_spinner("Writing static assets..."))
         };
 
-        // Create output directory if needed
-        std::fs::create_dir_all(&self.config.output_dir)?;
+        // Create _server/static directory
+        let server_dir = self.config.output_dir.join("_server");
+        let static_dir = server_dir.join("static");
+        std::fs::create_dir_all(&static_dir)?;
 
         let mut assets_written = 0;
         let mut bytes_written: u64 = 0;
@@ -324,12 +334,12 @@ impl Pipeline {
         // Get base URL for URL rewriting
         let base_url = discovery.final_url.as_deref().unwrap_or(&self.config.url);
 
-        // Write HTML document (with URL rewriting)
+        // Write captured HTML to _server/static/index.html (with URL rewriting)
         if let Some(ref html) = discovery.html_document {
             // Rewrite URLs in the HTML to point to local paths
             let rewritten_html = rewrite_html_urls(html, base_url);
 
-            let html_path = self.config.output_dir.join("index.html");
+            let html_path = static_dir.join("index.html");
             std::fs::write(&html_path, &rewritten_html)?;
 
             #[allow(clippy::cast_possible_truncation)]
@@ -337,12 +347,15 @@ impl Pipeline {
                 bytes_written += rewritten_html.len() as u64;
             }
 
-            log::debug!("Wrote index.html ({} bytes)", rewritten_html.len());
+            log::debug!(
+                "Wrote _server/static/index.html ({} bytes)",
+                rewritten_html.len()
+            );
         }
 
-        // Write static assets
+        // Write static assets to _server/static/
         for asset in &discovery.static_assets {
-            let asset_path = self.config.output_dir.join(&asset.local_path);
+            let asset_path = static_dir.join(&asset.local_path);
 
             // Create parent directories
             if let Some(parent) = asset_path.parent() {
@@ -365,8 +378,31 @@ impl Pipeline {
             }
 
             assets_written += 1;
-            log::debug!("Wrote {} ({} bytes)", asset.local_path, asset.size);
+            log::debug!(
+                "Wrote _server/static/{} ({} bytes)",
+                asset.local_path,
+                asset.size
+            );
         }
+
+        // Generate _server/manifest.json
+        let manifest = ServerManifest::new(
+            self.config.hostname.clone(),
+            self.config.url.clone(),
+            assets_written,
+            bytes_written,
+        );
+        let manifest_path = server_dir.join("manifest.json");
+        std::fs::write(&manifest_path, manifest.to_json())?;
+        log::debug!("Wrote _server/manifest.json");
+
+        // Generate clean root index.html for Vite development
+        // Extract metadata from captured HTML and bundles
+        let html_metadata = extract_html_metadata(discovery);
+        let clean_html = generate_clean_html(&html_metadata);
+        let root_html_path = self.config.output_dir.join("index.html");
+        std::fs::write(&root_html_path, &clean_html)?;
+        log::debug!("Wrote index.html (clean, {} bytes)", clean_html.len());
 
         result.stats.static_assets_captured = assets_written;
         result.stats.static_assets_bytes = bytes_written;
@@ -374,7 +410,7 @@ impl Pipeline {
         if let Some(spinner) = spinner {
             if assets_written > 0 || discovery.html_document.is_some() {
                 spinner.finish_with_message(format!(
-                    "Wrote {assets_written} static assets ({bytes_written} bytes)"
+                    "Wrote {assets_written} static assets to _server/static/ ({bytes_written} bytes)"
                 ));
             } else {
                 spinner.finish_with_message("No static assets to write");
@@ -738,4 +774,152 @@ pub fn check_output_directory(config: &ExtractConfig) -> Result<(), Error> {
     }
 
     Ok(())
+}
+
+/// Extracts the local path from a bundle URL.
+///
+/// For example:
+/// - `https://example.com/navigation/index.js` -> `navigation/index.js`
+/// - `https://cdn.example.com/bundles/app.js` -> `bundles/app.js`
+#[cfg(feature = "browser")]
+fn get_bundle_local_path(url: &str) -> String {
+    url::Url::parse(url).map_or_else(
+        |_| {
+            // Fallback: just use the URL as-is, removing any protocol
+            url.trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .to_string()
+        },
+        |parsed| {
+            let path = parsed.path();
+            // Remove leading slash
+            path.trim_start_matches('/').to_string()
+        },
+    )
+}
+
+/// Extracts metadata from captured HTML for generating clean HTML.
+#[cfg(feature = "browser")]
+fn extract_html_metadata(discovery: &DiscoveryResult) -> generate::HtmlMetadata {
+    use crate::pipeline::generate::{BundleEntry, HtmlMetadata, LinkTag};
+
+    let mut metadata = HtmlMetadata::default();
+
+    // Extract title and meta tags from captured HTML
+    if let Some(ref html) = discovery.html_document {
+        // Extract title
+        if let Some(start) = html.find("<title>")
+            && let Some(end) = html[start..].find("</title>")
+        {
+            let title_start = start + 7; // len("<title>")
+            let title_end = start + end;
+            if title_end > title_start {
+                metadata.title = Some(html[title_start..title_end].to_string());
+            }
+        }
+
+        // Extract meta tags we want to preserve
+        // These are SEO-relevant meta tags
+        let preserve_meta = [
+            "description",
+            "keywords",
+            "author",
+            "robots",
+            "og:title",
+            "og:description",
+            "og:image",
+            "og:type",
+            "og:site_name",
+            "og:url",
+            "twitter:card",
+            "twitter:title",
+            "twitter:description",
+            "twitter:image",
+            "twitter:domain",
+            "twitter:url",
+            "apple-itunes-app",
+            "google-site-verification",
+            "msvalidate.01",
+            "yandex-verification",
+        ];
+
+        for name in preserve_meta {
+            // Try both name= and property= attributes
+            for attr in ["name", "property"] {
+                let pattern = format!("{attr}=\"{name}\"");
+                if let Some(pos) = html.find(&pattern) {
+                    // Find the content attribute
+                    let tag_start = html[..pos].rfind('<').unwrap_or(0);
+                    let tag_end = html[pos..].find('>').map_or(html.len(), |e| pos + e);
+                    let tag = &html[tag_start..tag_end];
+
+                    if let Some(content_start) = tag.find("content=\"") {
+                        let value_start = content_start + 9;
+                        if let Some(value_end) = tag[value_start..].find('"') {
+                            let content = &tag[value_start..value_start + value_end];
+                            metadata
+                                .meta_tags
+                                .insert(name.to_string(), content.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        // Add standard link tags for favicons/manifest
+        if html.contains("favicon.ico") {
+            metadata.link_tags.push(LinkTag {
+                rel: "shortcut icon".to_string(),
+                href: "/shared/favicons/favicon.ico".to_string(),
+                tag_type: None,
+                crossorigin: None,
+            });
+        }
+        if html.contains("icon_192x192.png") {
+            metadata.link_tags.push(LinkTag {
+                rel: "apple-touch-icon".to_string(),
+                href: "/shared/favicons/icon_192x192.png".to_string(),
+                tag_type: None,
+                crossorigin: None,
+            });
+        }
+        if html.contains("manifest.json") {
+            metadata.link_tags.push(LinkTag {
+                rel: "manifest".to_string(),
+                href: "/manifest.json".to_string(),
+                tag_type: None,
+                crossorigin: Some("use-credentials".to_string()),
+            });
+        }
+    }
+
+    // Add entry point bundles from discovered bundles
+    // We look for JavaScript bundles that appear to be entry points
+    for bundle in &discovery.bundles {
+        if bundle.source_map.is_some() || bundle.source_map_url.is_some() {
+            // This bundle has a source map - it's likely a main bundle
+            let local_path = get_bundle_local_path(&bundle.url);
+            let is_script = matches!(bundle.kind, web2local_scraper::BundleKind::JavaScript);
+
+            metadata.bundles.push(BundleEntry {
+                local_path: format!("_bundles/{local_path}"),
+                is_script,
+            });
+        }
+    }
+
+    // If no bundles with source maps, fall back to all bundles
+    if metadata.bundles.is_empty() {
+        for bundle in &discovery.bundles {
+            let local_path = get_bundle_local_path(&bundle.url);
+            let is_script = matches!(bundle.kind, web2local_scraper::BundleKind::JavaScript);
+
+            metadata.bundles.push(BundleEntry {
+                local_path: format!("_bundles/{local_path}"),
+                is_script,
+            });
+        }
+    }
+
+    metadata
 }
