@@ -172,7 +172,7 @@ impl Pipeline {
 
         // Stage 3: Save bundles WITHOUT source maps to _bundles/ (always)
         // Also save bundles WITH source maps if --save-bundles flag is set
-        let saved_bundles = self.save_minified_bundles(
+        let mut saved_bundles = self.save_minified_bundles(
             &bundles_without_maps,
             if self.config.save_all_bundles {
                 Some(&bundles_with_maps)
@@ -203,15 +203,33 @@ impl Pipeline {
         }
 
         // Stage 5: Extract files from source maps (per-bundle directories)
-        let (extracted_files, extracted_bundle_infos) = if source_maps.is_empty() {
-            (Vec::new(), Vec::new())
+        let (extraction_result, extracted_bundle_infos) = if source_maps.is_empty() {
+            (
+                extract::ExtractionResult {
+                    files: Vec::new(),
+                    total_files: 0,
+                    files_written: 0,
+                    files_skipped: 0,
+                    empty_bundles: Vec::new(),
+                },
+                Vec::new(),
+            )
         } else {
             self.extract_files(&source_maps, &discovery.bundles, &mut result)?
         };
 
+        // Stage 5b: Save fallback bundles for source maps with no content
+        // These are bundles that had source maps but the maps contained no sourcesContent
+        if !extraction_result.empty_bundles.is_empty() {
+            let fallback_saved =
+                self.save_fallback_bundles(&extraction_result.empty_bundles, &mut result)?;
+            // Add fallback bundles to saved_bundles for downstream processing
+            saved_bundles.extend(fallback_saved);
+        }
+
         // Stage 6: Analyze dependencies and versions (if enabled and we have files)
-        let analysis = if self.config.analyze && !extracted_files.is_empty() {
-            Some(self.analyze_files(&extracted_files, &mut result))
+        let analysis = if self.config.analyze && !extraction_result.files.is_empty() {
+            Some(self.analyze_files(&extraction_result.files, &mut result))
         } else {
             None
         };
@@ -503,6 +521,69 @@ impl Pipeline {
         Ok(save_result.saved)
     }
 
+    /// Stage 5b: Save fallback bundles for source maps with no content.
+    ///
+    /// When a bundle has a source map but the map contains no `sourcesContent`,
+    /// we save the minified bundle as a fallback so the content isn't lost.
+    fn save_fallback_bundles(
+        &self,
+        empty_bundles: &[BundleInfo],
+        result: &mut PipelineResult,
+    ) -> Result<Vec<SavedBundle>, Error> {
+        if empty_bundles.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Emit warnings for each fallback bundle
+        for bundle in empty_bundles {
+            let msg = format!(
+                "Bundle {} had source map but no source content - saving minified bundle as fallback",
+                bundle.url
+            );
+            result.warnings.push(msg.clone());
+            if !self.config.json_output {
+                print_warning(&msg);
+            }
+        }
+
+        // Collect bundles to save
+        let mut bundles_to_save: Vec<(String, BundleType, String)> = Vec::new();
+
+        for bundle in empty_bundles {
+            if let Some(ref content) = bundle.bundle_content {
+                let bundle_type = match bundle.kind {
+                    BundleKind::JavaScript => BundleType::Script,
+                    BundleKind::Css => BundleType::Stylesheet,
+                };
+                bundles_to_save.push((bundle.url.clone(), bundle_type, content.clone()));
+            }
+        }
+
+        if bundles_to_save.is_empty() || self.config.dry_run {
+            return Ok(Vec::new());
+        }
+
+        let save_result = save_bundles(&bundles_to_save, &self.config.output_dir)?;
+
+        // Update stats
+        result.stats.bundles_saved += save_result.saved.len();
+        result.stats.bundles_saved_bytes += save_result.bytes_written;
+
+        for error in &save_result.errors {
+            result.errors.push(error.clone());
+        }
+
+        if !self.config.json_output && !save_result.saved.is_empty() {
+            print_success(&format!(
+                "Saved {} fallback bundles to _bundles/ ({} bytes)",
+                save_result.saved.len(),
+                save_result.bytes_written
+            ));
+        }
+
+        Ok(save_result.saved)
+    }
+
     /// Stage 4: Fetch source maps for bundles that have them.
     ///
     /// In browser mode, source maps are already fetched during capture,
@@ -560,12 +641,16 @@ impl Pipeline {
     }
 
     /// Stage 5: Extract files from source maps (per-bundle directories).
+    ///
+    /// Returns:
+    /// - `ExtractionResult` with extracted files and empty bundles
+    /// - `Vec<ExtractedBundleInfo>` for bundle stub generation
     fn extract_files(
         &self,
         source_maps: &[(BundleInfo, SourceMap)],
         bundles: &[BundleInfo],
         result: &mut PipelineResult,
-    ) -> Result<(Vec<ExtractedFile>, Vec<ExtractedBundleInfo>), Error> {
+    ) -> Result<(extract::ExtractionResult, Vec<ExtractedBundleInfo>), Error> {
         let progress = if self.config.json_output {
             None
         } else {
@@ -607,7 +692,7 @@ impl Pipeline {
             })
             .collect();
 
-        Ok((extraction_result.files, extracted_bundle_infos))
+        Ok((extraction_result, extracted_bundle_infos))
     }
 
     /// Stage 4: Analyze dependencies and detect versions.

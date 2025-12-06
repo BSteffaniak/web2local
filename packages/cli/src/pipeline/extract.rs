@@ -22,11 +22,18 @@ pub struct ExtractionResult {
 
     /// Number of files skipped (unchanged).
     pub files_skipped: usize,
+
+    /// Bundles that had source maps but yielded no extractable content.
+    /// These should be saved as fallback minified bundles.
+    pub empty_bundles: Vec<BundleInfo>,
 }
 
 /// Extracts all files from the source maps and writes them to disk.
 ///
 /// Files are written to per-bundle directories: `<output>/<bundle-name>/`
+///
+/// Bundles whose source maps have no extractable content (empty `sourcesContent`)
+/// are tracked in `empty_bundles` for fallback saving.
 ///
 /// # Errors
 ///
@@ -40,6 +47,7 @@ pub fn extract_all(
     let mut all_files = Vec::new();
     let mut total_written = 0usize;
     let mut total_skipped = 0usize;
+    let mut empty_bundles = Vec::new();
 
     for (bundle, source_map) in source_maps {
         let bundle_name = get_bundle_name(&bundle.url);
@@ -50,6 +58,12 @@ pub fn extract_all(
 
         // Extract files from source map
         let files = source_map.extract_files();
+
+        // Track bundles that yielded no files (source map had no sourcesContent)
+        if files.is_empty() {
+            empty_bundles.push(bundle.clone());
+        }
+
         all_files.extend(files.clone());
 
         // Write files to disk (unless dry run)
@@ -81,5 +95,6 @@ pub fn extract_all(
         files: all_files,
         files_written: total_written,
         files_skipped: total_skipped,
+        empty_bundles,
     })
 }
