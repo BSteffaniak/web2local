@@ -732,6 +732,9 @@ pub fn check_output_directory(config: &ExtractConfig) -> Result<(), Error> {
         if !crate::output::prompt_overwrite(&config.output_dir.display().to_string()) {
             return Err(Error::Cancelled);
         }
+
+        // User said yes - delete the existing directory
+        std::fs::remove_dir_all(&config.output_dir)?;
     }
 
     Ok(())
